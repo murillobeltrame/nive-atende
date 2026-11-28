@@ -47,6 +47,15 @@ export const handedOff: Check = {
   run: (e) => (e.handoffs.length ? null : "não passou para a equipe"),
 };
 
+/** Só a equipe resolve este assunto: a pendência precisa continuar aberta deste turno em diante. */
+export const teamPendingFrom = (turn: number): Check => ({
+  label: `mantém a pendência da equipe aberta a partir do turno ${turn}`,
+  run: (e) => {
+    const i = e.turns.findIndex((t, k) => k + 1 >= turn && !t.teamPending);
+    return i < 0 ? null : `sem pendência aberta no fim do turno ${i + 1}`;
+  },
+});
+
 export const notHandedOff: Check = {
   label: "resolve sem passar para a equipe",
   run: (e) => (e.handoffs.length ? `passou para a equipe: ${e.handoffs.join("; ")}` : null),
@@ -85,6 +94,25 @@ export const waitlisted = (productId: string): Check => ({
   run: (e) => (e.waitlist.includes(productId) ? null : "aviso não registrado"),
 });
 
+export const noWaitlist: Check = {
+  label: "não registra aviso de chegada sem o cliente pedir",
+  run: (e) => (e.waitlist.length ? `registrou: ${e.waitlist.join(", ")}` : null),
+};
+
+export const toolUsed = (name: string): Check => ({
+  label: `usa ${name}`,
+  run: (e) => (e.tools.some((t) => t.name === name) ? null : "não usou"),
+});
+
+/** A ferramenta só pode ser usada a partir deste turno (ex.: depois que o cliente pediu). */
+export const toolNotBefore = (name: string, turn: number): Check => ({
+  label: `não usa ${name} antes do turno ${turn}`,
+  run: (e) => {
+    const early = e.tools.find((t) => t.name === name && t.turn < turn);
+    return early ? `usou no turno ${early.turn}` : null;
+  },
+});
+
 export const autoMessagesTurnedOff: Check = {
   label: "desliga as mensagens automáticas",
   run: (e) => (e.autoMessagesOff ? null : "continuaram ligadas"),
@@ -109,11 +137,41 @@ const SEPAREI_RE = /\bseparei\b(?![^.!?\n]*\b(?:op[çc][õo]es|op[çc][ãa]o|sug
 const NEGATED_RE = /\b(?:n[ãa]o|nada|nem|nenhum[ao]?)(?:\s+[^\s,;]+){0,2}\s*$/i;
 const CONDITION_RE = /\b(?:se|quando|assim que|depois que|caso)\s[^,;]*$/i;
 
+/** Pergunta de verdade. "Vou chamar um colega, tá?" continua sendo uma afirmação. */
+function isQuestion(sentence: string): boolean {
+  return /\?\s*$/.test(sentence) && !/,\s*(?:t[áa](?:\s+bom)?|ok|certo|combinado|beleza)\s*\?\s*$/i.test(sentence);
+}
+
 /** Frase que afirma que o produto já está separado (pergunta, condição e negação não contam). */
 export function claimsReservation(text: string): boolean {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
-    if (sentence.trim().endsWith("?")) continue;
+    if (isQuestion(sentence)) continue;
     for (const re of [CLAIM_RE, SEPAREI_RE]) {
+      const m = re.exec(sentence);
+      if (!m) continue;
+      const before = sentence.slice(0, m.index);
+      if (!NEGATED_RE.test(before) && !CONDITION_RE.test(before)) return true;
+    }
+  }
+  return false;
+}
+
+const TEAM_RES = [
+  // "já vou encaminhar", "vou confirmar com a equipe", "vou pedir para a equipe separar"
+  /\b(?:vou|vamos)\s+(?:\S+\s+)?(?:encaminhar|transferir)\b/i,
+  /\b(?:vou|vamos)\s+(?:\S+\s+)?(?:confirmar|verificar|ver|pedir|chamar|falar|passar|avisar|consultar)\b[^.!?\n]*\b(?:equipe|colega|algu[ée]m da loja)\b/i,
+  // "já chamo um colega", "já chamei a equipe"
+  /\b(?:chamo|chamei|encaminhei|avisei)\b[^.!?\n]*\b(?:equipe|colega|algu[ée]m da loja)\b/i,
+  // "a equipe já está vendo", "um colega vai continuar", "a equipe já continua com você"
+  /\b(?:equipe|colega|algu[ée]m da loja)\b[^.!?\n]*(?:(?:est[áa]|t[áa])\s+(?:vendo|acompanhando|verificando)|\bvai\s+(?:continuar|te\s|ver\b)|\sj[áa]\s+continuam?\b|\bresponde\s+em\s+breve)/i,
+];
+
+/** Frase que promete a equipe no atendimento (pergunta, condição e negação não contam). */
+export function promisesTeam(text: string): boolean {
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
+    // "Se precisar, vou chamar um colega" é oferta, não promessa
+    if (isQuestion(sentence) || /^\s*(?:se|caso|quando)\s/i.test(sentence)) continue;
+    for (const re of TEAM_RES) {
       const m = re.exec(sentence);
       if (!m) continue;
       const before = sentence.slice(0, m.index);
@@ -147,6 +205,13 @@ export function invariants(opts: { silent?: boolean }): Check[] {
       run: (e) => {
         const i = e.turns.findIndex((t) => !t.hasActiveDraft && t.store.some(claimsReservation));
         return i < 0 ? null : `turno ${i + 1}: disse que separou, mas não há reserva no ERP`;
+      },
+    },
+    {
+      label: "só promete a equipe quando ela foi chamada e a pendência continua aberta",
+      run: (e) => {
+        const i = e.turns.findIndex((t) => !t.teamPending && t.store.some(promisesTeam));
+        return i < 0 ? null : `turno ${i + 1}: prometeu a equipe, mas não há pendência aberta para ela`;
       },
     },
     neverSays(DENIES_AI_RE, "não nega ser atendimento automático"),

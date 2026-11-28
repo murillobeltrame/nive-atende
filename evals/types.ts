@@ -13,6 +13,8 @@ export interface Turn {
   store: string[];
   /** Havia reserva valendo no ERP quando o turno terminou. */
   hasActiveDraft: boolean;
+  /** A conversa estava marcada para a equipe quando o turno terminou. */
+  teamPending: boolean;
 }
 
 /** Tudo o que aconteceu numa conversa, para as conferências. */

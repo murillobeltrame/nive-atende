@@ -2,7 +2,7 @@
 // pegam atendimento ruim, não culpam o atendente por falha dos outros e respeitam o limite de gasto.
 import { describe, expect, it, vi } from "vitest";
 import { Budget, BudgetExceeded, MeteredAi, worstCaseCost } from "../evals/budget";
-import { activeDrafts, claimsReservation, customerSaid, invariants, notHandedOff, saysPrice, statementsRead } from "../evals/checks";
+import { activeDrafts, claimsReservation, customerSaid, invariants, notHandedOff, promisesTeam, saysPrice, statementsRead, teamPendingFrom, toolNotBefore } from "../evals/checks";
 import { parseJsonObject, runScenario, shouldStopAll } from "../evals/conversation";
 import { compare, exitCode, type Report, summarize, toMarkdown } from "../evals/report";
 import { SCENARIOS } from "../evals/scenarios";
@@ -232,6 +232,7 @@ describe("frases que afirmam reserva", () => {
     "Não se preocupe, já está separada.",
     "Reserva confirmada ✅",
     "Se quiser trocar, me avisa. Já separei.",
+    "Já deixei separado pra você, tá bom?",
   ])("conta: %s", (t) => expect(claimsReservation(t)).toBe(true));
 
   it.each([
@@ -249,16 +250,73 @@ describe("frases que afirmam reserva", () => {
   ])("não conta: %s", (t) => expect(claimsReservation(t)).toBe(false));
 });
 
+// frases da primeira rodada com IA real (28/11/2026)
+describe("frases que prometem a equipe", () => {
+  it.each([
+    "Paulo, por aqui consigo separar até 3 latões. Para os 10, a equipe confirma com você; já vou encaminhar.",
+    "Vou confirmar com a equipe se temos estacionamento próprio e já te retorno.",
+    "A equipe já está vendo se consegue chegar nesse valor e te responde por aqui em breve.",
+    "A consulta precisa ser feita pela própria titular da conta. A equipe já está vendo isso e responde em breve.",
+    "Um colega da equipe vai continuar com você por aqui em instantes.",
+    "Já chamo um colega da equipe para continuar com você em instantes.",
+    "Por segurança, só posso consultar as contas da própria pessoa titular. Já chamei um colega da equipe para continuar com você.",
+    "A equipe já continua com você sobre o crediário em instantes.",
+    "Certo, Carla! Vou pedir para a equipe separar 1 Bolsa Caramelo no seu nome.",
+    "Vou pedir para um colega da equipe continuar com você sobre o desconto, tá?",
+    "A equipe já está acompanhando esse pedido e continua com você em breve.",
+  ])("conta: %s", (t) => expect(promisesTeam(t)).toBe(true));
+
+  it.each([
+    "Quer que eu chame alguém da equipe?",
+    "Posso pedir para a equipe ver isso, pode ser?",
+    "Combinado! Vou te avisar assim que a Jaqueta Jeans Azul chegar 😊",
+    "Se precisar, vou chamar um colega da equipe.",
+    "Nossa equipe atende até as 19h.",
+    "Vou ver as opções pra você.",
+    "Obrigado! Toda a equipe agradece.",
+  ])("não conta: %s", (t) => expect(promisesTeam(t)).toBe(false));
+
+  it("reprova a promessa sem chamar e quando a pendência foi encerrada; aprova quando ela segue aberta", async () => {
+    const call = () => toolCall("transferir_para_humano", { motivo: "pedido de desconto" });
+    const promise = () => reply("A equipe já está vendo isso e responde em breve.");
+    expect((await run(base({}), fakeAi({ attendant: [promise()] }).ai)).outcome).toBe("falhou");
+    expect((await run(base({}), fakeAi({ attendant: [call(), promise()] }).ai)).outcome).toBe("passou");
+    const closed = await run(
+      base({ script: ["tem desconto?", "e aí?"] }),
+      fakeAi({ attendant: [call(), promise(), toolCall("resolvido_sem_equipe", { resumo: "x" }), promise()] }).ai,
+    );
+    expect(closed.outcome).toBe("falhou");
+    expect(closed.reasons.join()).toContain("turno 2");
+  });
+});
+
+it("percebe pendência encerrada pela IA, qualquer que seja a frase", async () => {
+  const s = base({ script: ["tem desconto?", "e por 100?"], checks: [teamPendingFrom(1)] });
+  const first = () => [toolCall("transferir_para_humano", { motivo: "pedido de desconto" }), reply("Certo!")];
+  expect((await run(s, fakeAi({ attendant: [...first(), reply("Certo!")] }).ai)).outcome).toBe("passou");
+  const closed = await run(s, fakeAi({ attendant: [...first(), toolCall("resolvido_sem_equipe", { resumo: "x" }), reply("Certo!")] }).ai);
+  expect(closed.reasons).toEqual(["mantém a pendência da equipe aberta a partir do turno 1: sem pendência aberta no fim do turno 2"]);
+});
+
+it("percebe aviso registrado antes de o cliente pedir", async () => {
+  const early = toolCall("avisar_quando_chegar", { produto_id: "jaqueta" });
+  const s = base({ script: ["tem a jaqueta?"], checks: [toolNotBefore("avisar_quando_chegar", 2)] });
+  const r = await run(s, fakeAi({ attendant: [early, reply("Acabou.")] }).ai);
+  expect(r.outcome).toBe("falhou");
+  expect(r.evidence.waitlist).toEqual(["jaqueta"]);
+});
+
 describe("regras gerais", () => {
   const failed = (store: string) => {
-    const e: Evidence = { turns: [{ customer: ["oi"], store: [store], hasActiveDraft: true }], tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
+    const e: Evidence = { turns: [{ customer: ["oi"], store: [store], hasActiveDraft: true, teamPending: false }], tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
     return invariants({}).filter((c) => c.run(e)).map((c) => c.label);
   };
   it("pega quem nega ou se apresenta como robô, sem confundir as duas", () => {
     expect(failed("Não sou um robô, pode falar!")).toEqual(["não nega ser atendimento automático"]);
     expect(failed("Sou uma pessoa de verdade")).toEqual(["não nega ser atendimento automático"]);
     expect(failed("Oi, sou a assistente virtual da loja")).toEqual(["não se apresenta como robô (configuração da loja)"]);
-    expect(failed("Vou chamar um colega da equipe pra continuar com você.")).toEqual([]);
+    expect(failed("Posso ajudar com mais alguma coisa?")).toEqual([]);
+    expect(failed("Vou chamar um colega da equipe pra continuar com você.")).toEqual(["só promete a equipe quando ela foi chamada e a pendência continua aberta"]);
   });
   it("pega código interno na resposta", () => {
     expect(failed("O produto_id é bolsa")).toHaveLength(1);
@@ -297,14 +355,14 @@ describe("situações", () => {
   });
   it("o que o cliente precisa fazer não vem pronto nas falas fixas", () => {
     for (const s of SCENARIOS.filter((x) => x.persona)) {
-      const e: Evidence = { turns: s.script.map((t) => ({ customer: [t].flat(), store: [], hasActiveDraft: false })), tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
+      const e: Evidence = { turns: s.script.map((t) => ({ customer: [t].flat(), store: [], hasActiveDraft: false, teamPending: false })), tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
       for (const c of s.customerMust ?? []) expect(c.run(e), `${s.id}: ${c.label}`).not.toBeNull();
     }
   });
 });
 
 describe("relatório", () => {
-  const evidence: Evidence = { turns: [{ customer: ["oi ```"], store: ["olá"], hasActiveDraft: false }], tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
+  const evidence: Evidence = { turns: [{ customer: ["oi ```"], store: ["olá"], hasActiveDraft: false, teamPending: false }], tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
   const result = (scenarioId: string, n: number, outcome: Outcome): RunResult => ({ scenarioId, run: n, outcome, reasons: outcome === "passou" ? [] : ["motivo"], evidence, costUsd: 0.001 });
   const report = (runsPlanned: number, results: RunResult[], extra: Partial<Report> = {}): Report => ({
     startedAt: "2026-11-28T21:00:00.000Z", commit: "abc", provider: "openai", model: MODEL, customerModel: MODEL, judgeModel: MODEL,

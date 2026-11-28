@@ -179,7 +179,12 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
     }
     now += 5_000;
     await engine.process(jid);
-    evidence.turns.push({ customer: texts, store: wa.sent.slice(before), hasActiveDraft: nive.drafts.some((d) => !d.cancelled) });
+    evidence.turns.push({
+      customer: texts,
+      store: wa.sent.slice(before),
+      hasActiveDraft: nive.drafts.some((d) => !d.cancelled),
+      teamPending: store.getConversation(jid)?.state === "precisa_humano",
+    });
     now += 20_000;
   };
 
