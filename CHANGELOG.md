@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## v0.5.1 — 2026-11-28
+
+- **Prometeu a equipe, a equipe é avisada:** quando a IA diz ao cliente que alguém da loja vai ver, a pendência é aberta, mesmo que ela esqueça de chamar. Dúvidas como estacionamento e embalagem para presente, que a IA não sabe responder, agora chegam à equipe.
+- **Pendência só fecha quando pode:** a IA não encerra mais sozinha assuntos que só a equipe decide, como desconto, troca e crediário, a não ser que o cliente desista. Falha ao reservar também continua com a equipe, até uma nova tentativa dar certo ou o cliente desistir.
+- **Reservas mais seguras:** a IA não confirma uma reserva que não existe, não repete a reserva nem cancela uma reserva nova quando o cliente só agradece. Se o sistema não conseguir reservar, a equipe sempre é avisada.
+- **Contas só para o titular:** quando o cliente pede a conta de outra pessoa, a IA não consulta, mesmo com CPF e data de nascimento, e esses dados não ficam guardados.
+- **Aviso de chegada só com pedido ou aceite:** a IA pergunta antes e só registra o aviso se o cliente quiser.
+- **Menos chamados sem necessidade:** para pedir o CPF ou o nome da reserva e para informar o endereço cadastrado, a IA tenta resolver antes de chamar a equipe.
+
 ## v0.5.0 — 2026-11-28
 
 - **WhatsApp mais completo na tela do Nive ERP:** em Conversas do WhatsApp, o ERP agora mostra a foto do contato (de quem deixa a foto pública), as figurinhas e as fotos direto na conversa, vídeos e documentos maiores, e avisa quando o cliente está digitando ou gravando áudio.
