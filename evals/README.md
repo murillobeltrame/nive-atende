@@ -74,7 +74,8 @@ oficial é o da fatura. Defina também um limite de gasto na conta da plataforma
   (`src/main/engine/team.ts`). Uma frase que elas não reconhecem escapa dos dois lados: prefira conferir o estado
   (reserva, pendência) e leia também as conversas que passaram.
 - O catálogo é pequeno e não há testes com áudio nem foto.
-- Todas as conversas acontecem na mesma data e hora. Lembretes e prazos não são testados.
+- Todas as conversas acontecem na mesma data e hora. Prazos e o momento do envio dos lembretes não são testados. Nas
+  mensagens automáticas, o grupo `triagem` testa só a decisão da IA, com histórico pronto.
 
 ## Onde fica cada coisa
 

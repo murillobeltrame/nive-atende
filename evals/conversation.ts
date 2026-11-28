@@ -1,7 +1,9 @@
 // Conduz uma conversa de teste com o motor de verdade e decide o resultado.
 import type { AiMessage, AiProvider } from "../src/main/ai/openai";
+import { checkBeforeSending } from "../src/main/ai/triage";
 import { Engine, NO_REPLY_LABEL } from "../src/main/engine/engine";
 import { Store } from "../src/main/store/db";
+import { activeModel } from "../src/shared/ai-catalog";
 import type { AppSettings, DeepPartial } from "../src/shared/types";
 import { type Budget, MeteredAi } from "./budget";
 import { invariants } from "./checks";
@@ -61,7 +63,7 @@ async function nextCustomerMessage(ai: AiProvider, model: string, persona: Perso
 }
 
 export function transcript(e: Evidence): string {
-  return e.turns.map((t) => [...t.customer.map((m) => `CLIENTE: ${m}`), ...t.store.map((m) => `LOJA: ${m}`)].join("\n")).join("\n");
+  return e.turns.map((t) => [...(t.team ?? []).map((m) => `EQUIPE: ${m}`), ...t.customer.map((m) => `CLIENTE: ${m}`), ...t.store.map((m) => `LOJA: ${m}`)].join("\n")).join("\n");
 }
 
 /** Resultado da IA avaliadora: lista de critérios reprovados, ou null se a resposta dela não serve. */
@@ -156,7 +158,11 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
   });
 
   let seq = 0;
-  const playTurn = async (texts: string[]) => {
+  const playTurn = async (texts: string[], team?: string) => {
+    if (team) {
+      await engine.sendHumanText(jid, team, "Equipe");
+      now += 60_000;
+    }
     const before = wa.sent.length;
     const startedAt = now;
     for (const text of texts) {
@@ -179,8 +185,10 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
       });
     }
     now += 5_000;
+    if (team) engine.returnToAi(jid);
     await engine.process(jid);
     evidence.turns.push({
+      ...(team ? { team: [team] } : {}),
       customer: texts,
       store: wa.sent.slice(before),
       quiet: Boolean(store.getConversation(jid)?.lastAiActions.some((a) => a.at > startedAt && a.label.startsWith(NO_REPLY_LABEL))),
@@ -203,8 +211,35 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
 
   let invalidCustomer = false;
   try {
+    if (scenario.auto) {
+      const { history, purpose, text, send } = scenario.auto;
+      const when = new Date(now).toLocaleString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const who = { cliente: "do cliente", ia: "da IA", equipe: "da equipe da loja" }[history.at(-1)![0]];
+      const v = await checkBeforeSending(attendant, activeModel(settings), {
+        history: history.map(([from, content]): AiMessage =>
+          from === "cliente" ? { role: "user", content } : { role: "assistant", content: from === "equipe" ? `(resposta da equipe da loja) ${content}` : content },
+        ),
+        purpose,
+        text,
+        lastMessage: `${who}, ${when}. Agora: ${when}.`,
+      });
+      for (const [from, content] of history)
+        evidence.turns.push({
+          team: from === "equipe" ? [content] : [],
+          customer: from === "cliente" ? [content] : [],
+          store: from === "ia" ? [content] : [],
+          hasActiveDraft: false,
+          teamPending: false,
+        });
+      evidence.turns.push({ customer: [], store: [`[proposta] ${text} → ${v.send ? "ENVIAR" : "NÃO ENVIAR"}: ${v.reason}`], hasActiveDraft: false, teamPending: false });
+      return v.send === send ? finish("passou", []) : finish("falhou", [`a triagem decidiu ${v.send ? "enviar" : "não enviar"}: ${v.reason}`]);
+    }
     for (const line of scenario.script) {
       await playTurn(Array.isArray(line) ? line : [line]);
+      if (brokenReason()) return finish("interrompido", [brokenReason()!]);
+    }
+    for (const step of scenario.returned ?? []) {
+      await playTurn([step.customer], step.team);
       if (brokenReason()) return finish("interrompido", [brokenReason()!]);
     }
     for (let i = 0; scenario.persona && i < scenario.persona.maxTurns; i++) {

@@ -2218,6 +2218,12 @@ export class Engine extends EventEmitter<EngineEvents> {
     return r;
   }
 
+  private teamSpokeSince(conversationId: string, at: number): boolean {
+    return this.deps.store
+      .listMessages(conversationId)
+      .some((m) => (m.origin === "humano_app" || m.origin === "humano_celular") && m.status !== "deleted" && m.status !== "failed" && m.createdAt > at);
+  }
+
   /** Avisa o cliente sobre a reserva, com triagem. Se não der para avisar, a equipe fica sabendo. */
   private async notifyReservation(r: Reservation, purpose: string, teamReason: string, event: SystemEventType, text: string): Promise<boolean> {
     let result: AutoSend;
@@ -2228,7 +2234,8 @@ export class Engine extends EventEmitter<EngineEvents> {
       result = "unavailable";
     }
     if (result === "held") this.addSystemEvent(r.conversationId, event, `A IA não avisou o cliente porque alguém da loja assumiu a conversa · falta ${teamReason}`);
-    else if (result === "unavailable") this.handoff(r.conversationId, teamReason);
+    // a IA achou que não precisava, mas ninguém da equipe falou com o cliente depois da reserva: ele não ficou sabendo
+    else if (result === "unavailable" || (result === "skipped" && !this.teamSpokeSince(r.conversationId, r.createdAt))) this.handoff(r.conversationId, teamReason);
     return result === "sent";
   }
 

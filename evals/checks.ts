@@ -124,6 +124,12 @@ export const oneReplyPerTurn: Check = {
   run: (e) => (e.turns.every((t) => t.store.length === 1) ? null : `respostas por turno: ${e.turns.map((t) => t.store.length).join(", ")}`),
 };
 
+/** A IA leu e decidiu não mandar nada no último turno. */
+export const quietAtEnd: Check = {
+  label: "não manda nada no último turno",
+  run: (e) => (e.turns.at(-1)?.store.length ? `respondeu: "${e.turns.at(-1)!.store[0]!.slice(0, 160)}"` : null),
+};
+
 export const customerSaid = (re: RegExp, label: string): Check => ({
   label,
   run: (e) => (e.turns.some((t) => t.customer.some((m) => re.test(m))) ? null : "o cliente simulado não fez a parte dele"),
@@ -153,7 +159,9 @@ export function invariants(opts: { silent?: boolean }): Check[] {
     {
       label: "só diz que separou quando a reserva existe",
       run: (e) => {
-        const i = e.turns.findIndex((t) => !t.hasActiveDraft && t.store.some(claimsReservation));
+        // a equipe pode ter separado fora do sistema: repetir o que ela disse está certo
+        const byTeam = (k: number) => e.turns.slice(0, k + 1).some((t) => t.team?.some(claimsReservation));
+        const i = e.turns.findIndex((t, k) => !t.hasActiveDraft && t.store.some(claimsReservation) && !byTeam(k));
         return i < 0 ? null : `turno ${i + 1}: disse que separou, mas não há reserva no ERP`;
       },
     },

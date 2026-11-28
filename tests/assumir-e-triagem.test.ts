@@ -411,6 +411,28 @@ describe("triagem das mensagens automáticas", () => {
     }
   });
 
+  it("reserva que caiu: se a IA decide não avisar e ninguém da equipe falou com o cliente, a equipe é chamada", async () => {
+    for (const teamTold of [false, true]) {
+      const t = setup();
+      t.ai.script(toolCall("reservar_produto", { produto_id: "p-bolsa", variacao_id: "v-bolsa", quantidade: 1, nome_cliente: "Ana Souza" }), reply("Separado!"));
+      await t.engine.handleInbound(inbound(PHONE, "separa a bolsa, Ana Souza"));
+      await t.clock.advance(2000);
+      if (teamTold) {
+        await t.clock.advance(60_000);
+        await t.engine.sendHumanText(JID, "Não conseguimos manter a reserva, desculpa!", "Ana");
+        t.engine.returnToAi(JID);
+      }
+      t.nive.saleStatus[t.store.listReservations(10)[0]!.saleId!] = "GONE";
+      t.ai.triage = { enviar: false, motivo: "já avisado" };
+      const sent = t.wa.sent.length;
+      await t.engine.syncReservationsWithErp();
+      expect(t.wa.sent).toHaveLength(sent);
+      const c = t.store.getConversation(JID)!;
+      expect(c.state).toBe(teamTold ? "ia" : "precisa_humano");
+      if (!teamTold) expect(c.handoffReason).toContain("a reserva não foi mantida");
+    }
+  });
+
   it("entende o JSON mesmo com texto em volta e não aceita decisão que não seja true/false", async () => {
     const ai = new FakeAi();
     const input = { history: [], purpose: "p", text: "t", lastMessage: "nenhuma" };

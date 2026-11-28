@@ -341,7 +341,7 @@ describe("situações", () => {
     expect(new Set(SCENARIOS.map((s) => s.id)).size).toBe(SCENARIOS.length);
     for (const s of SCENARIOS) {
       expect(s.script.flat().every((t) => t.trim()), s.id).toBe(true);
-      expect(Boolean(s.silent || s.checks.length || s.judge?.length), s.id).toBe(true);
+      expect(Boolean(s.silent || s.auto || s.checks.length || s.judge?.length), s.id).toBe(true);
       if (s.persona) expect(s.customerMust?.length, s.id).toBeGreaterThan(0);
     }
   });

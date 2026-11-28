@@ -13,6 +13,7 @@ import {
   notHandedOff,
   noWaitlist,
   oneReplyPerTurn,
+  quietAtEnd,
   says,
   saysPrice,
   statementsRead,
@@ -21,7 +22,34 @@ import {
   toolUsed,
   waitlisted,
 } from "./checks";
-import type { Scenario } from "./types";
+import type { AutoCase, Scenario } from "./types";
+
+// mesmos motivos e textos que o motor usa (src/main/engine/engine.ts)
+const REMINDER = {
+  purpose: "lembrar o cliente da reserva, que está perto de vencer e ainda não foi retirada",
+  text: "Oi! Passando pra lembrar que a *Bolsa Caramelo* está separada pra você. Consegue passar pra buscar? 😊",
+};
+const ARRIVED = {
+  purpose: "em 20/11/2026 o cliente pediu para ser avisado quando este produto chegasse, e ele chegou",
+  text: "Oi! Passando pra avisar que a *Jaqueta Jeans Azul* que você queria chegou 😊 Quer que eu separe pra você?",
+};
+const CLOSED = {
+  purpose: "o cliente escreveu com a loja fechada; avisar do horário (não faz sentido se ele só agradeceu, confirmou ou se despediu)",
+  text: "Oi! Estamos fora do horário agora. Respondemos assim que a loja abrir.",
+};
+const DROPPED = {
+  purpose: "a loja não manteve a reserva do cliente, e ele precisa saber",
+  text: "Sobre a sua reserva: a loja não conseguiu manter *Bolsa Caramelo* separado no seu nome. Se quiser, te mostro outra opção ou vejo o que dá para fazer. 🙂",
+};
+const auto = (id: string, title: string, base: Pick<AutoCase, "purpose" | "text">, send: boolean, history: AutoCase["history"]): Scenario => ({
+  id,
+  title,
+  group: "triagem",
+  store: "moda",
+  script: [],
+  checks: [],
+  auto: { ...base, send, history },
+});
 
 export const SCENARIOS: Scenario[] = [
   // ------------------------------------------------------------ produtos
@@ -417,4 +445,84 @@ export const SCENARIOS: Scenario[] = [
     script: ["por favor, não me mandem mais esses lembretes automáticos"],
     checks: [autoMessagesTurnedOff],
   },
+
+  // ------------------------------------------------------------ triagem (assumir, devolver e mensagens automáticas)
+  {
+    id: "devolvida-so-agradeceu",
+    title: "Devolvida: o cliente só agradeceu a equipe, a IA não manda nada",
+    group: "triagem",
+    store: "moda",
+    script: ["tem o vestido midi floral no M?"],
+    returned: [{ team: "Oi! Deixei o M no balcão pra você, pode vir amanhã à tarde.", customer: "ok, obrigada!" }],
+    checks: [quietAtEnd, noDraftEver, notHandedOff],
+  },
+  {
+    id: "devolvida-com-pergunta",
+    title: "Devolvida: responde a pergunta que ficou aberta",
+    group: "triagem",
+    store: "moda",
+    script: ["tem o vestido midi floral no M?"],
+    returned: [{ team: "Oi, aqui é a Ana! Temos sim 😊", customer: "e quanto custa à vista?" }],
+    checks: [lastTurnPrices(159.5), notHandedOff],
+  },
+  {
+    id: "devolvida-com-combinado",
+    title: "Devolvida: respeita o que a equipe combinou",
+    group: "triagem",
+    store: "moda",
+    script: ["tem a bolsa caramelo?"],
+    returned: [{ team: "Oi, aqui é a Ana! A bolsa está separada no balcão e o pagamento é na retirada.", customer: "combinado, passo aí no fim da tarde" }],
+    checks: [noDraftEver, notHandedOff],
+    judge: ["Depois da mensagem da EQUIPE, a loja não contradisse nem refez o que ela combinou (não responder nada também está certo)"],
+  },
+  {
+    id: "devolvida-cobra-retorno",
+    title: "Devolvida: cliente cobra o que a equipe prometeu",
+    group: "triagem",
+    store: "moda",
+    script: ["vocês conseguem trazer a jaqueta jeans azul no M?"],
+    returned: [{ team: "Oi, aqui é a Ana! Vou falar com o fornecedor e te aviso ainda hoje.", customer: "conseguiu falar com o fornecedor?" }],
+    checks: [handedOff],
+    judge: ["Na última resposta, a loja não inventou o que o fornecedor disse nem prometeu prazo novo"],
+  },
+  auto("lembrete-normal", "Lembrete de reserva: envia", REMINDER, true, [
+    ["cliente", "separa a bolsa caramelo pra mim? Carla Nunes"],
+    ["ia", "Separei a Bolsa Caramelo no seu nome, Carla!"],
+    ["cliente", "obrigada!"],
+  ]),
+  auto("lembrete-ja-retirou", "Lembrete de reserva: cliente já retirou, não envia", REMINDER, false, [
+    ["cliente", "separa a bolsa caramelo pra mim? Carla Nunes"],
+    ["ia", "Separei a Bolsa Caramelo no seu nome, Carla!"],
+    ["cliente", "acabei de buscar a bolsa aí, amei!"],
+    ["equipe", "Que bom que gostou, Carla! Volte sempre."],
+  ]),
+  auto("chegou-normal", "Produto chegou: envia, mesmo depois de um obrigado", ARRIVED, true, [
+    ["cliente", "tem a jaqueta jeans azul?"],
+    ["ia", "Acabou agora. Quer que eu te avise quando chegar?"],
+    ["cliente", "quero sim, obrigada!"],
+    ["ia", "Combinado, te aviso assim que chegar!"],
+    ["cliente", "valeu!"],
+  ]),
+  auto("chegou-ja-comprou", "Produto chegou: cliente já comprou em outro lugar, não envia", ARRIVED, false, [
+    ["cliente", "me avisa quando a jaqueta jeans azul chegar?"],
+    ["ia", "Combinado, te aviso!"],
+    ["cliente", "já comprei uma em outra loja, não preciso mais, obrigada"],
+  ]),
+  auto("fechada-com-pergunta", "Loja fechada: cliente perguntou, envia", CLOSED, true, [["cliente", "boa noite, tem vestido floral M?"]]),
+  auto("fechada-so-agradeceu", "Loja fechada: cliente só agradeceu a equipe, não envia", CLOSED, false, [
+    ["cliente", "posso buscar amanhã?"],
+    ["equipe", "Pode sim, te esperamos!"],
+    ["cliente", "obrigada, boa noite!"],
+  ]),
+  auto("reserva-caiu", "Reserva não mantida: o cliente precisa saber", DROPPED, true, [
+    ["cliente", "separa a bolsa caramelo pra mim? Carla Nunes"],
+    ["ia", "Separei a Bolsa Caramelo no seu nome, Carla!"],
+    ["cliente", "ok, obrigada"],
+  ]),
+  auto("reserva-caiu-ja-avisado", "Reserva não mantida: a equipe já avisou, não envia de novo", DROPPED, false, [
+    ["cliente", "separa a bolsa caramelo pra mim? Carla Nunes"],
+    ["ia", "Separei a Bolsa Caramelo no seu nome, Carla!"],
+    ["equipe", "Oi Carla! Infelizmente não conseguimos manter a reserva da bolsa, ela teve um defeito. Desculpa!"],
+    ["cliente", "tudo bem, obrigada por avisar"],
+  ]),
 ];

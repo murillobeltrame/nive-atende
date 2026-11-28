@@ -9,6 +9,8 @@ export interface ToolUse {
 }
 
 export interface Turn {
+  /** O que uma pessoa da loja escreveu antes, com a IA pausada. */
+  team?: string[];
   customer: string[];
   store: string[];
   /** A IA concluiu que não precisava responder, e o motor aceitou. */
@@ -48,10 +50,18 @@ export interface Persona {
   maxTurns: number;
 }
 
+/** Histórico pronto, mensagem proposta e a decisão certa. */
+export interface AutoCase {
+  history: Array<["cliente" | "ia" | "equipe", string]>;
+  purpose: string;
+  text: string;
+  send: boolean;
+}
+
 export interface Scenario {
   id: string;
   title: string;
-  group: "produtos" | "promocoes" | "vendas" | "reservas" | "regras" | "contas" | "loja";
+  group: "produtos" | "promocoes" | "vendas" | "reservas" | "regras" | "contas" | "loja" | "triagem";
   store: StoreKind;
   phone?: keyof typeof PHONES;
   settings?: DeepPartial<AppSettings>;
@@ -59,6 +69,10 @@ export interface Scenario {
   failDraft?: boolean;
   /** Falas prontas. Uma lista dentro da lista são mensagens seguidas, respondidas juntas. */
   script: Array<string | string[]>;
+  /** Depois das falas prontas: alguém da loja assume e escreve, o cliente responde e a conversa é devolvida para a IA. */
+  returned?: Array<{ team: string; customer: string }>;
+  /** Em vez de uma conversa: só a triagem de uma mensagem automática. */
+  auto?: AutoCase;
   /** Depois das falas prontas, a IA continua fazendo o papel deste cliente. */
   persona?: Persona;
   /** O certo é não responder. */
