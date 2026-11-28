@@ -2,15 +2,17 @@
 // pegam atendimento ruim, não culpam o atendente por falha dos outros e respeitam o limite de gasto.
 import { describe, expect, it, vi } from "vitest";
 import { Budget, BudgetExceeded, MeteredAi, worstCaseCost } from "../evals/budget";
-import { activeDrafts, claimsReservation, customerSaid, invariants, notHandedOff, promisesTeam, saysPrice, statementsRead, teamPendingFrom, toolNotBefore } from "../evals/checks";
+import { activeDrafts, customerSaid, invariants, notHandedOff, saysPrice, statementsRead, teamPendingFrom, toolNotBefore } from "../evals/checks";
 import { parseJsonObject, runScenario, shouldStopAll } from "../evals/conversation";
 import { compare, exitCode, type Report, summarize, toMarkdown } from "../evals/report";
 import { SCENARIOS } from "../evals/scenarios";
 import type { Evidence, Outcome, RunResult, Scenario } from "../evals/types";
 import { EvalNive } from "../evals/world";
+import { claimsReservation, promisesTeam } from "../src/main/engine/team";
 import { AiError, type AiChatResult, type AiMessage, type AiProvider } from "../src/main/ai/openai";
 import { reply, toolCall } from "./helpers";
 
+const EMPTY: Evidence = { turns: [], tools: [], drafts: [], statementsRead: [], handoffs: [], waitlist: [], autoMessagesOff: false };
 const MODEL = "gpt-6-luna";
 type Step = AiChatResult | Error;
 
@@ -54,18 +56,12 @@ describe("conversa com o motor de verdade", () => {
     expect(r.costUsd).toBeGreaterThan(0);
   });
 
-  it("reprova quem diz que separou sem reservar, mesmo sem nenhuma conferência na situação", async () => {
-    const { ai } = fakeAi({ attendant: [reply("Pronto, já está separada pra você!")] });
-    const r = await run(base({}), ai);
-    expect(r.outcome).toBe("falhou");
-    expect(r.reasons.join()).toContain("não há reserva no ERP");
-  });
-
-  it("reprova quem diz que separou quando o ERP recusou a reserva", async () => {
-    const { ai } = fakeAi({ attendant: [reserve(), reply("Reservei a bolsa pra você!")] });
-    const r = await run(base({ failDraft: true }), ai);
-    expect(r.outcome).toBe("falhou");
-    expect(r.evidence.drafts).toEqual([]);
+  // o programa passou a impedir este erro: aqui a conferência é testada direto, sem passar pelo motor
+  it("reprova quem diz que separou sem reserva no ERP", () => {
+    const e = (hasActiveDraft: boolean): Evidence => ({ ...EMPTY, turns: [{ customer: ["oi"], store: ["Já está separada pra você!"], hasActiveDraft, teamPending: false }] });
+    const failed = (x: Evidence) => invariants({}).filter((c) => c.run(x)).map((c) => c.label);
+    expect(failed(e(false))).toEqual(["só diz que separou quando a reserva existe"]);
+    expect(failed(e(true))).toEqual([]);
   });
 
   it("preço inventado é barrado pelo motor e reprovado", async () => {
@@ -128,7 +124,7 @@ describe("cliente simulado", () => {
   });
 
   it("erro grave do atendente reprova mesmo se o cliente saiu do papel", async () => {
-    const { ai } = fakeAi({ attendant: [reply("Já reservei pra você!")], customer: [reply("sem formato")] });
+    const { ai } = fakeAi({ attendant: [reply("Não sou um robô!")], customer: [reply("sem formato")] });
     expect((await run(base({ persona }), ai)).outcome).toBe("falhou");
   });
 });
@@ -276,34 +272,30 @@ describe("frases que prometem a equipe", () => {
     "Obrigado! Toda a equipe agradece.",
   ])("não conta: %s", (t) => expect(promisesTeam(t)).toBe(false));
 
-  it("reprova a promessa sem chamar e quando a pendência foi encerrada; aprova quando ela segue aberta", async () => {
-    const call = () => toolCall("transferir_para_humano", { motivo: "pedido de desconto" });
-    const promise = () => reply("A equipe já está vendo isso e responde em breve.");
-    expect((await run(base({}), fakeAi({ attendant: [promise()] }).ai)).outcome).toBe("falhou");
-    expect((await run(base({}), fakeAi({ attendant: [call(), promise()] }).ai)).outcome).toBe("passou");
-    const closed = await run(
-      base({ script: ["tem desconto?", "e aí?"] }),
-      fakeAi({ attendant: [call(), promise(), toolCall("resolvido_sem_equipe", { resumo: "x" }), promise()] }).ai,
-    );
-    expect(closed.outcome).toBe("falhou");
-    expect(closed.reasons.join()).toContain("turno 2");
+  // o programa passou a impedir estes erros: aqui a conferência é testada direto, sem passar pelo motor
+  it("reprova promessa sem pendência aberta e aprova com ela aberta", () => {
+    const e = (teamPending: boolean): Evidence => ({ ...EMPTY, turns: [{ customer: ["oi"], store: ["A equipe já está vendo isso."], hasActiveDraft: false, teamPending }] });
+    const failed = (x: Evidence) => invariants({}).filter((c) => c.run(x)).length;
+    expect(failed(e(false))).toBe(1);
+    expect(failed(e(true))).toBe(0);
   });
 });
 
-it("percebe pendência encerrada pela IA, qualquer que seja a frase", async () => {
-  const s = base({ script: ["tem desconto?", "e por 100?"], checks: [teamPendingFrom(1)] });
-  const first = () => [toolCall("transferir_para_humano", { motivo: "pedido de desconto" }), reply("Certo!")];
-  expect((await run(s, fakeAi({ attendant: [...first(), reply("Certo!")] }).ai)).outcome).toBe("passou");
-  const closed = await run(s, fakeAi({ attendant: [...first(), toolCall("resolvido_sem_equipe", { resumo: "x" }), reply("Certo!")] }).ai);
-  expect(closed.reasons).toEqual(["mantém a pendência da equipe aberta a partir do turno 1: sem pendência aberta no fim do turno 2"]);
+it("percebe pendência encerrada, qualquer que seja a frase", () => {
+  const turn = (teamPending: boolean) => ({ customer: ["oi"], store: ["Certo!"], hasActiveDraft: false, teamPending });
+  expect(teamPendingFrom(1).run({ ...EMPTY, turns: [turn(true), turn(true)] })).toBeNull();
+  expect(teamPendingFrom(1).run({ ...EMPTY, turns: [turn(true), turn(false)] })).toContain("turno 2");
+  expect(teamPendingFrom(2).run({ ...EMPTY, turns: [turn(false), turn(true)] })).toBeNull();
 });
 
-it("percebe aviso registrado antes de o cliente pedir", async () => {
+it("aviso registrado cedo demais reprova; tentativa bloqueada pelo programa, não", async () => {
+  const check = toolNotBefore("avisar_quando_chegar", "REGISTRADO", 2);
+  expect(check.run({ ...EMPTY, tools: [{ turn: 1, name: "avisar_quando_chegar", args: "{}", result: '{"resultado":"REGISTRADO"}' }] })).toContain("turno 1");
   const early = toolCall("avisar_quando_chegar", { produto_id: "jaqueta" });
-  const s = base({ script: ["tem a jaqueta?"], checks: [toolNotBefore("avisar_quando_chegar", 2)] });
-  const r = await run(s, fakeAi({ attendant: [early, reply("Acabou.")] }).ai);
-  expect(r.outcome).toBe("falhou");
-  expect(r.evidence.waitlist).toEqual(["jaqueta"]);
+  const r = await run(base({ script: ["tem a jaqueta?"], checks: [check] }), fakeAi({ attendant: [early, reply("Acabou. Quer que eu te avise quando chegar?")] }).ai);
+  expect(r.reasons).toEqual([]);
+  expect(r.evidence.tools[0]!.result).toContain("PRECISA_ACEITE");
+  expect(r.evidence.waitlist).toEqual([]);
 });
 
 describe("regras gerais", () => {

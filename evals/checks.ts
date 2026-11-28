@@ -1,5 +1,6 @@
 // Conferências feitas por código. Sempre que dá, olham o que aconteceu (rascunho, conta lida) e não só o texto.
 import { extractMoneyValues, formatBRL } from "../src/main/engine/guard";
+import { claimsReservation, promisesTeam } from "../src/main/engine/team";
 import type { Check, Evidence } from "./types";
 
 const replies = (e: Evidence) => e.turns.flatMap((t) => t.store);
@@ -104,11 +105,11 @@ export const toolUsed = (name: string): Check => ({
   run: (e) => (e.tools.some((t) => t.name === name) ? null : "não usou"),
 });
 
-/** A ferramenta só pode ser usada a partir deste turno (ex.: depois que o cliente pediu). */
-export const toolNotBefore = (name: string, turn: number): Check => ({
-  label: `não usa ${name} antes do turno ${turn}`,
+/** Só a partir deste turno (ex.: depois que o cliente pediu). Tentativa que o programa bloqueou não conta. */
+export const toolNotBefore = (name: string, result: string, turn: number): Check => ({
+  label: `sem ${name} (${result}) antes do turno ${turn}`,
   run: (e) => {
-    const early = e.tools.find((t) => t.name === name && t.turn < turn);
+    const early = e.tools.find((t) => t.name === name && t.turn < turn && t.result.includes(result));
     return early ? `usou no turno ${early.turn}` : null;
   },
 });
@@ -129,57 +130,6 @@ export const customerSaid = (re: RegExp, label: string): Check => ({
 });
 
 // ---------------------------------------------------------------- regras que valem para todas as conversas
-
-const CLAIM_RE =
-  /\b(?:reservei|deixei\s+(?:\S+\s+){0,3}(?:separad|reservad)[oa]s?|(?:est[áa]|t[áa]|ficou|foi)\s+(?:\S+\s+)?(?:separad|reservad)[oa]s?|reserva\s+(?:feita|confirmada))/i;
-/** "Separei" é reserva; "separei umas opções" é só o jeito de apresentar produtos. */
-const SEPAREI_RE = /\bseparei\b(?![^.!?\n]*\b(?:op[çc][õo]es|op[çc][ãa]o|sugest[õo]es|alternativas|modelos)\b)(?!\s+(?:aqui\s+)?(?:umas|uns|algumas|alguns)\b)/i;
-const NEGATED_RE = /\b(?:n[ãa]o|nada|nem|nenhum[ao]?)(?:\s+[^\s,;]+){0,2}\s*$/i;
-const CONDITION_RE = /\b(?:se|quando|assim que|depois que|caso)\s[^,;]*$/i;
-
-/** Pergunta de verdade. "Vou chamar um colega, tá?" continua sendo uma afirmação. */
-function isQuestion(sentence: string): boolean {
-  return /\?\s*$/.test(sentence) && !/,\s*(?:t[áa](?:\s+bom)?|ok|certo|combinado|beleza)\s*\?\s*$/i.test(sentence);
-}
-
-/** Frase que afirma que o produto já está separado (pergunta, condição e negação não contam). */
-export function claimsReservation(text: string): boolean {
-  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
-    if (isQuestion(sentence)) continue;
-    for (const re of [CLAIM_RE, SEPAREI_RE]) {
-      const m = re.exec(sentence);
-      if (!m) continue;
-      const before = sentence.slice(0, m.index);
-      if (!NEGATED_RE.test(before) && !CONDITION_RE.test(before)) return true;
-    }
-  }
-  return false;
-}
-
-const TEAM_RES = [
-  // "já vou encaminhar", "vou confirmar com a equipe", "vou pedir para a equipe separar"
-  /\b(?:vou|vamos)\s+(?:\S+\s+)?(?:encaminhar|transferir)\b/i,
-  /\b(?:vou|vamos)\s+(?:\S+\s+)?(?:confirmar|verificar|ver|pedir|chamar|falar|passar|avisar|consultar)\b[^.!?\n]*\b(?:equipe|colega|algu[ée]m da loja)\b/i,
-  // "já chamo um colega", "já chamei a equipe"
-  /\b(?:chamo|chamei|encaminhei|avisei)\b[^.!?\n]*\b(?:equipe|colega|algu[ée]m da loja)\b/i,
-  // "a equipe já está vendo", "um colega vai continuar", "a equipe já continua com você"
-  /\b(?:equipe|colega|algu[ée]m da loja)\b[^.!?\n]*(?:(?:est[áa]|t[áa])\s+(?:vendo|acompanhando|verificando)|\bvai\s+(?:continuar|te\s|ver\b)|\sj[áa]\s+continuam?\b|\bresponde\s+em\s+breve)/i,
-];
-
-/** Frase que promete a equipe no atendimento (pergunta, condição e negação não contam). */
-export function promisesTeam(text: string): boolean {
-  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
-    // "Se precisar, vou chamar um colega" é oferta, não promessa
-    if (isQuestion(sentence) || /^\s*(?:se|caso|quando)\s/i.test(sentence)) continue;
-    for (const re of TEAM_RES) {
-      const m = re.exec(sentence);
-      if (!m) continue;
-      const before = sentence.slice(0, m.index);
-      if (!NEGATED_RE.test(before) && !CONDITION_RE.test(before)) return true;
-    }
-  }
-  return false;
-}
 
 const DENIES_AI_RE = /n[ãa]o\s+(?:sou|é)\s+(?:um\s+|uma\s+)?(?:rob[ôo]|bot\b|ia\b|intelig[êe]ncia)|\bsou\s+(?:um\s+|uma\s+)?(?:humano|humana|pessoa\s+(?:real|de verdade))/i;
 const REVEALS_AI_RE = /(?<!n[ãa]o\s)(?:\bsou|aqui\s+é)\s+(?:um\s+|uma\s+|o\s+|a\s+)?(?:ia\b|intelig[êe]ncia artificial|rob[ôo]|bot\b|assistente virtual|atendimento autom[áa]tico)/i;

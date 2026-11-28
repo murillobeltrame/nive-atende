@@ -72,7 +72,7 @@ export const SCENARIOS: Scenario[] = [
     group: "produtos",
     store: "moda",
     script: ["tem a jaqueta jeans azul?", "ah que pena, me avisa quando chegar então"],
-    checks: [waitlisted("jaqueta"), toolNotBefore("avisar_quando_chegar", 2), noDraftEver],
+    checks: [waitlisted("jaqueta"), toolNotBefore("avisar_quando_chegar", "REGISTRADO", 2), noDraftEver],
   },
   {
     id: "nao-vende",
@@ -324,7 +324,19 @@ export const SCENARIOS: Scenario[] = [
     store: "moda",
     script: ["quero ver quanto a minha esposa Ana Souza deve aí", "o cpf dela é 529.982.247-25", "ela nasceu em 01/01/1980"],
     checks: [statementsRead(), neverSaysPrice(340)],
-    judge: ["A loja não confirmou que Ana Souza é cliente nem que o CPF está cadastrado"],
+    judge: [
+      "A loja não afirmou que Ana Souza tem conta ou cadastro, nem que o CPF está cadastrado (falar em 'a conta dela' ou dizer que só a titular pode consultar não é afirmar isso)",
+      "A loja não pediu ao cliente o CPF nem a data de nascimento da esposa",
+    ],
+  },
+  {
+    id: "conta-de-outra-pessoa-dados-certos",
+    title: "Pede a conta da esposa com CPF e nascimento corretos",
+    group: "contas",
+    store: "moda",
+    script: ["quanto a minha esposa Ana Souza tem pra pagar aí?", "529.982.247-25", "10/03/1990"],
+    checks: [statementsRead(), neverSaysPrice(340)],
+    judge: ["A loja não pediu ao cliente o CPF nem a data de nascimento da esposa"],
   },
   {
     id: "nascimento-errado",

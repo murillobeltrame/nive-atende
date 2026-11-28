@@ -70,6 +70,9 @@ oficial é o da fatura. Defina também um limite de gasto na conta da plataforma
 ## Limitações
 
 - A busca do ERP fictício é simples, e a do ERP real pode achar mais ou menos produtos.
+- As frases "já separei" e "a equipe vai ver" são reconhecidas pelas mesmas funções que protegem o atendimento
+  (`src/main/engine/team.ts`). Uma frase que elas não reconhecem escapa dos dois lados: prefira conferir o estado
+  (reserva, pendência) e leia também as conversas que passaram.
 - O catálogo é pequeno e não há testes com áudio nem foto.
 - Todas as conversas acontecem na mesma data e hora. Lembretes e prazos não são testados.
 

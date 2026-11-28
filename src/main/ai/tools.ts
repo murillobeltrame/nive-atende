@@ -5,6 +5,7 @@ import type { IdentityService } from "../engine/identity";
 import type { Store } from "../store/db";
 import type { AiToolDef } from "./openai";
 import { formatBRL, guardText } from "../engine/guard";
+import { isTeamOnly, plain } from "../engine/team";
 import { prettyName } from "./format";
 import { catalogIndex, coreWords, filterCatalog, fuzzySearch, listNicknames, matchNicknames } from "./nicknames";
 
@@ -275,6 +276,20 @@ export interface ToolContext {
   addNote?: (note: string) => void;
   /** Avisa a interface o que a IA está fazendo agora ("Buscando produtos…"). */
   activity?: (label: string) => void;
+  /** O cliente está pedindo a conta de outra pessoa. */
+  asksAboutOtherPerson?: () => boolean;
+  /** Depois deste horário, o cliente pediu para cancelar ou trocar, ou aceitou cancelar. */
+  askedToCancelSince?: (at: number) => boolean;
+  /** Depois deste horário, o cliente pediu mais unidades. */
+  askedMoreSince?: (at: number) => boolean;
+  /** O cliente pediu ou aceitou ser avisado quando o produto chegar. */
+  wantsStockNotice?: () => boolean;
+  /** Motivo pelo qual a conversa já está com a equipe. */
+  triageReason?: string | null;
+  /** O cliente abriu mão do assunto que está com a equipe. */
+  customerDroppedIt?: () => boolean;
+  /** O cliente falou em crediário, fiado ou marcar na conta. */
+  askedStoreCredit?: () => boolean;
   /** Reservas ainda ativas desta conversa (aguardando aprovação, separadas ou com falha). */
   activeReservations?: () => Reservation[];
   /** Cancela a reserva porque o cliente desistiu (rascunho aprovado é cancelado no ERP e o estoque volta). */
@@ -310,6 +325,14 @@ export interface ToolRunState {
   searched: boolean;
   /** Já recusou uma passagem para humano por pergunta que a IA mesma responde. */
   handoffRefused: boolean;
+  /** Uma ferramenta já disse que este caso precisa da equipe: a transferência não pode ser recusada. */
+  needsTeam?: boolean;
+  /** Falta só o CPF para consultar a conta: não é caso para a equipe. */
+  needsCpf?: boolean;
+  /** O ERP recusou uma reserva nesta rodada. */
+  reserveFailed?: boolean;
+  /** Criou uma reserva nesta rodada. */
+  reserved?: boolean;
   /** A IA resolveu sozinha o assunto que estava com a equipe (resumo). */
   triageResolved?: string | null;
   /** Enviar o pino da localização da loja depois da resposta. */
@@ -387,8 +410,11 @@ function promoView(p: NivePromotion, state: ToolRunState, onlyIds?: Set<string>)
 export function isAnswerableHandoff(motivo: string): boolean {
   const t = motivo.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   // esses continuam indo para a equipe
+  if (isTeamOnly(motivo) || /\blimite\b|quantidade (maior|acima)/.test(t)) return false;
+  // serviço da loja ou informação que a IA não tem, mesmo que o motivo cite um produto
+  if (/embal|embrulh|garantia|estaciona|conserto|informacao nao|nao (consta|esta nas|esta disponivel|encontrad)/.test(t)) return false;
   if (/(credi|fiado|carne|caderneta|desconto|negoci|troca|devolu|reclama|defeito|estrag|humano|pessoa|atendente|gerente|dono|robo|cancel|pagamento pendente|pix errado|cobranca|divida|conta|parcela|falha ao reservar|reserva recusada|pessoal|ofens|xing)/.test(t)) return false;
-  return /(forma de pagamento|formas de pagamento|aceita|pix|cartao|dinheiro|horario|promo|oferta|preco|valor|quanto|produto|estoque|disponib|bebida|cardapio|catalogo|tem |marca|sabor|tamanho|combo|kit|opcao|opcoes|vodka|cerveja|refri|energetico|whisk|gin|vinho|cigarro|perfume)/.test(t);
+  return /(forma de pagamento|formas de pagamento|aceita|\bpix\b|cartao|dinheiro|horario|promo|oferta|preco|valor|quanto|produto|estoque|disponib|bebida|cardapio|catalogo|marca|sabor|tamanho|combo|\bkits?\b|opcao|opcoes|vodka|cerveja|refri|energetico|whisk|\bgin\b|vinho|cigarro|perfume)/.test(t);
 }
 
 function addMoney(state: ToolRunState, ...values: number[]): void {
@@ -436,6 +462,17 @@ export function cleanPersonName(raw: string): string | null {
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : v == null ? "" : String(v);
+}
+
+/** Conta é só do titular: nem com CPF e data certos o programa consulta para outra pessoa. */
+function otherPersonAccount(state: ToolRunState) {
+  state.actions.push({ label: "Não consultou: pedido sobre a conta de outra pessoa", kind: "info" });
+  return {
+    resultado: "CONTA_DE_OUTRA_PESSOA",
+    instrucao:
+      "Não peça CPF nem data de nascimento e não diga se a pessoa tem cadastro. Explique com gentileza que só o próprio titular pode consultar, falando com a loja pelo WhatsApp dele ou pessoalmente. " +
+      "Se o cliente insistir, use transferir_para_humano com o motivo 'pedido sobre a conta de outra pessoa'.",
+  };
 }
 
 export async function runTool(name: string, rawArgs: string, ctx: ToolContext, state: ToolRunState): Promise<unknown> {
@@ -550,7 +587,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
               esgotados: soldOut.slice(0, 5).map(({ p }) => ({ produto_id: p.id, nome: prettyName(p.description) })),
               obs_esgotados:
                 ctx.settings.attendance.backInStock !== false
-                  ? "Esgotados: não ofereça. Se o cliente perguntar exatamente por um deles, diga que acabou, sugira uma alternativa com estoque e ofereça avisar quando chegar (avisar_quando_chegar)."
+                  ? "Esgotados: não ofereça. Se o cliente perguntar exatamente por um deles, diga que acabou, sugira uma alternativa com estoque e PERGUNTE se ele quer ser avisado quando chegar. Só use avisar_quando_chegar depois que ele pedir ou aceitar."
                   : "Esgotados: não ofereça. Só mencione se o cliente perguntar exatamente por um deles, e já sugira uma alternativa com estoque.",
             }
           : {}),
@@ -652,16 +689,29 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       const quantity = Math.floor(Number(args.quantidade));
       if (!Number.isFinite(quantity) || quantity < 1) return { erro: "Quantidade inválida" };
       if (quantity > ctx.settings.reservation.maxQtyPerOrder) {
+        state.needsTeam = true;
         return {
           resultado: "QUANTIDADE_ACIMA_DO_LIMITE",
           limite: ctx.settings.reservation.maxQtyPerOrder,
-          instrucao: "Explique que por aqui dá para separar até esse limite e que, para mais, alguém da loja confirma.",
+          instrucao: "Explique que por aqui dá para separar até esse limite. Se o cliente precisar de mais, use transferir_para_humano com o motivo 'quantidade acima do limite' e diga que a equipe confirma com ele.",
         };
       }
       // Sempre relê o produto no ERP: não confia em preço/estoque vindos da conversa.
       const product = await ctx.nive.getProduct(productId);
       const variant = product?.variants.find((v) => v.id === variantId);
       if (!product || !product.active || !variant) return { resultado: "PRODUTO_NAO_ENCONTRADO", instrucao: "Busque o produto de novo antes de reservar." };
+      // "Obrigada!" depois da reserva não é um pedido novo: sem isso, o mesmo item saía duas vezes do estoque
+      const same = (ctx.activeReservations?.() ?? []).filter((r) => r.variantId === variant.id && r.status !== "failed");
+      if (same.length && ctx.askedMoreSince && !ctx.askedMoreSince(Math.max(...same.map((r) => r.createdAt)))) {
+        addMoney(state, product.priceCash);
+        return {
+          resultado: "JA_RESERVADO",
+          quantidade_ja_separada: same.reduce((n, r) => n + r.quantity, 0),
+          instrucao:
+            "Esse item já está separado para este cliente e nada novo foi criado. Responda só ao que ele disse. " +
+            "Se parecer que ele quer mais unidades, pergunte quantas a mais. Se quiser trocar a quantidade, cancele a reserva e faça outra.",
+        };
+      }
       if (product.tracksStock) {
         const available = Math.floor(variant.stockQty - ctx.store.reservedQuantity(variant.id, ctx.now()));
         if (available < quantity) {
@@ -695,6 +745,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       addMoney(state, product.priceCash, product.priceCash * quantity);
       const validade = new Date(r.expiresAt).toLocaleString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
       if (r.status === "created") {
+        state.reserved = true;
         state.actions.push({ label: `Reservou ${quantity}× ${product.description} (${variant.label})${r.orderNumber ? ` · pedido #${r.orderNumber}` : ""}`, kind: "info" });
         return ctx.settings.reservation.showDeadline !== false
           ? { resultado: "RESERVADO", valido_ate: validade, total: formatBRL(product.priceCash * quantity), instrucao: "Confirme que separou e diga até quando fica reservado." }
@@ -704,11 +755,14 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         state.actions.push({ label: `Pedido de reserva aguardando aprovação: ${quantity}× ${product.description}`, kind: "info" });
         return { resultado: "AGUARDANDO_CONFIRMACAO_DA_LOJA", instrucao: "Diga que vai pedir para separarem e que já confirma. Não diga que está reservado." };
       }
+      state.needsTeam = true;
+      state.reserveFailed = true;
       state.actions.push({ label: `Falha ao reservar ${product.description}`, kind: "error" });
       return { resultado: "FALHA_AO_RESERVAR", instrucao: "Diga que vai pedir para alguém da loja separar e use transferir_para_humano com o motivo 'falha ao reservar'." };
     }
 
     case "identificar_cliente": {
+      if (ctx.asksAboutOtherPerson?.()) return otherPersonAccount(state);
       const out = await ctx.identity.identifyByCpf(ctx.conversationId, ctx.phone, ctx.settings.accounts.secondFactor);
       state.actions.push({ label: `Identificação por CPF: ${out.resultado.toLowerCase().replace(/_/g, " ")}`, kind: out.resultado === "IDENTIFICADO" ? "info" : "error" });
       if (out.resultado === "BLOQUEADO") state.handoffReason = state.handoffReason ?? "tentativas de identificação bloqueadas";
@@ -716,6 +770,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
     }
 
     case "confirmar_data_nascimento": {
+      if (ctx.asksAboutOtherPerson?.()) return otherPersonAccount(state);
       const out = await ctx.identity.confirmBirthDate(ctx.conversationId, ctx.phone);
       state.actions.push({ label: `Data de nascimento: ${out.resultado === "IDENTIFICADO" ? "confere" : "não confirmada"}`, kind: out.resultado === "IDENTIFICADO" ? "info" : "error" });
       if (out.resultado === "BLOQUEADO") state.handoffReason = state.handoffReason ?? "tentativas de identificação bloqueadas";
@@ -724,10 +779,12 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
 
     case "consultar_contas": {
       if (!ctx.settings.accounts.enabled) return { resultado: "DESABILITADO" };
+      if (ctx.asksAboutOtherPerson?.()) return otherPersonAccount(state);
       // O cliente vem SEMPRE da sessão verificada desta conversa — nunca de argumentos da IA.
       const verified = ctx.identity.verifiedCustomerId(ctx.conversationId);
       if (!verified) {
-        return { resultado: "NAO_IDENTIFICADO", instrucao: "Peça o CPF do titular para confirmar o cadastro." };
+        state.needsCpf = true;
+        return { resultado: "NAO_IDENTIFICADO", instrucao: "Se o cliente quer ver a PRÓPRIA conta, peça o CPF dele (não precisa da equipe). Se for a conta de outra pessoa, não peça CPF nem data: diga que só o titular pode consultar." };
       }
       const st = await ctx.nive.getStatement(verified.id);
       if (st.customerId !== verified.id) {
@@ -776,7 +833,17 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
 
     case "avisar_quando_chegar": {
       const p = await ctx.nive.getProduct(str(args.produto_id));
-      if (!p) return { resultado: "PRODUTO_NAO_ENCONTRADO" };
+      if (!p)
+        return {
+          resultado: "PRODUTO_NAO_ENCONTRADO",
+          instrucao: "Esse produto_id não existe. Busque o produto agora (buscar_produto), pegue o produto_id em 'esgotados' e chame avisar_quando_chegar de novo.",
+        };
+      if (ctx.wantsStockNotice && !ctx.wantsStockNotice()) {
+        return {
+          resultado: "PRECISA_ACEITE",
+          instrucao: "O cliente ainda não pediu para ser avisado e nada foi registrado. Pergunte se ele quer um aviso quando o produto chegar e não diga que já anotou.",
+        };
+      }
       ctx.addWaitlist?.(p.id, p.description);
       state.actions.push({ label: `Vai avisar quando chegar: ${prettyName(p.description)}`, kind: "info" });
       return { resultado: "REGISTRADO", instrucao: "Confirme que vai avisar assim que chegar." };
@@ -826,6 +893,14 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
 
     case "resolvido_sem_equipe": {
       const resumo = guardText(str(args.resumo)).safeText.replace(/\s+/g, " ").trim().slice(0, 120) || "assunto resolvido";
+      const motivo = ctx.triageReason ?? "";
+      const reservaResolvida = Boolean(state.reserved) && /falha ao reservar/.test(plain(motivo));
+      if (isTeamOnly(motivo) && !reservaResolvida && !ctx.customerDroppedIt?.()) {
+        return {
+          resultado: "CONTINUA_COM_A_EQUIPE",
+          instrucao: "Esse assunto só a equipe resolve e continua com ela. Responda o que for seu e, sobre esse assunto, diga numa frase que a equipe já está vendo.",
+        };
+      }
       state.triageResolved = resumo;
       return { resultado: "PENDENCIA_ENCERRADA", instrucao: "Continue a conversa normalmente, sem comentar isso com o cliente." };
     }
@@ -848,7 +923,16 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       if (!ativas.length) return { resultado: "SEM_RESERVAS_ATIVAS", instrucao: "Diga que não há nada separado no nome dele agora." };
       const id = str(args.reserva_id).trim();
       const todas = /^(todas|todos|tudo|all|\*)$/i.test(id);
-      const alvos = todas ? ativas : (id ? ativas.filter((r) => r.id === id) : ativas.length === 1 ? ativas : []);
+      const escolhidas = todas ? ativas : (id ? ativas.filter((r) => r.id === id) : ativas.length === 1 ? ativas : []);
+      // um pedido antigo não vale para uma reserva feita depois dele ("obrigada!" derrubava a reserva nova)
+      const alvos = escolhidas.filter((r) => !ctx.askedToCancelSince || ctx.askedToCancelSince(r.createdAt));
+      if (escolhidas.length && !alvos.length) {
+        return {
+          resultado: "NAO_CANCELADA",
+          reservas: listar(),
+          instrucao: "Nada foi cancelado: o cliente não pediu para cancelar depois que essa reserva foi feita, e ela continua valendo. Responda só ao que ele disse. Se parecer que ele quer cancelar, pergunte antes.",
+        };
+      }
       if (!alvos.length) {
         return {
           resultado: "ESCOLHA_A_RESERVA",
@@ -932,8 +1016,25 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
 
     case "transferir_para_humano": {
       const motivo = str(args.motivo).slice(0, 120) || "pedido do cliente";
+      const refuse = (label: string, instrucao: string) => {
+        // só uma vez: se a IA insistir, vai para a equipe (o cliente nunca fica preso)
+        state.handoffRefused = true;
+        state.actions.push({ label: `Não passou para humano (“${motivo}”): ${label}`, kind: "info" });
+        return { resultado: "NAO_TRANSFERIDO", instrucao };
+      };
+      const texto = plain(motivo);
+      if (!state.handoffRefused && !state.needsTeam) {
+        // "quanto eu devo?" não é pedido de crediário, e falta de CPF não é caso para a equipe
+        const crediarioInventado = /crediari|fiado|caderneta/.test(texto) && ctx.askedStoreCredit?.() === false;
+        const semCpf = /sem cpf|nao (tem|quer|sabe|lembra)|recus/.test(texto);
+        if (state.needsCpf && !semCpf && (!isTeamOnly(motivo) || crediarioInventado))
+          return refuse("falta o CPF", "Só falta o CPF do titular. Peça o CPF ao cliente agora, sem dizer que vai chamar alguém.");
+        const endereco = ctx.settings.location?.address?.trim();
+        if (endereco && !isTeamOnly(motivo) && /endereco|localizacao|onde fica|como chegar/.test(texto))
+          return refuse("o endereço está cadastrado", `O endereço da loja é: ${endereco}. Responda com ele, sem dizer que vai chamar alguém.`);
+      }
       // pergunta de produto/preço/promoção é trabalho da IA: recusa uma vez e manda consultar
-      if (!state.handoffRefused && isAnswerableHandoff(motivo)) {
+      if (!state.handoffRefused && !state.needsTeam && isAnswerableHandoff(motivo)) {
         state.handoffRefused = true;
         state.actions.push({ label: `Não passou para humano (“${motivo}”): consultou o sistema`, kind: "info" });
         return {
@@ -941,7 +1042,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
           instrucao:
             "Isso é pergunta de produto, preço, promoção ou pagamento: você mesmo responde. Use ver_formas_pagamento (como pagar), ver_promocoes (promoções/ofertas) e buscar_produto (produtos e preços), " +
             "varrendo com termos amplos e sinônimos, e responda ao cliente com o que achou. Se não houver promoção, diga que agora não tem e mostre as opções com o preço normal. " +
-            "Não diga que vai chamar alguém.",
+            "Não diga que vai chamar alguém. Se depois de consultar a informação realmente não existir nas suas instruções nem nas ferramentas, use transferir_para_humano de novo.",
         };
       }
       state.handoffReason = motivo;

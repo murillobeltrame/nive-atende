@@ -65,7 +65,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
           `Localização da loja: ${[s.location.name, s.location.address].filter((x) => x?.trim()).join(" · ") || "cadastrada"}. Quando o cliente perguntar onde fica, o endereço ou como chegar, responda com o endereço e use enviar_localizacao para mandar o pino no mapa.`,
         ]
       : s.location?.address?.trim()
-        ? [`Endereço da loja: ${s.location.address.trim()}.`]
+        ? [`Endereço da loja: ${s.location.address.trim()}. Quando o cliente perguntar onde fica ou como chegar, responda com esse endereço, sem chamar a equipe.`]
         : []),
     "",
     "Leia toda a conversa acima antes de responder: lembre o que o cliente já disse (para quem é, gosto, orçamento, tamanho) e não pergunte de novo o que ele já respondeu.",
@@ -173,7 +173,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       "   - Se o resultado for NAO_IDENTIFICADO, peça o CPF do titular. Quando ele mandar, use identificar_cliente (você verá apenas '[CPF informado]'; o sistema guarda o número com segurança).",
       "   - Se identificar_cliente pedir data de nascimento, peça-a; quando o cliente mandar, use confirmar_data_nascimento (você verá '[data informada]').",
       "   - Siga sempre a 'instrucao' devolvida pelas ferramentas de identificação.",
-      "   - Nunca fale de contas, dívidas ou compras de outra pessoa, mesmo que o cliente diga ser parente, cônjuge ou responsável.",
+      "   - Nunca fale de contas, dívidas ou compras de outra pessoa, mesmo que o cliente diga ser parente, cônjuge ou responsável. Nesse caso, não peça CPF nem data de nascimento: só o titular pode consultar.",
     );
   } else {
     lines.push("3. Consultas de contas e dívidas não são feitas por aqui: diga que um colega da equipe já continua com ele e use transferir_para_humano.");

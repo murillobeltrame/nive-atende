@@ -20,8 +20,9 @@ import { addNickname, listNicknames, removeNickname } from "../ai/nicknames";
 import type { ProductNickname } from "../../shared/types";
 import { newRunState, runTool, toolsFor, type ToolRunState } from "../ai/tools";
 import type { Transcoder } from "../audio/transcode";
-import { IdentityService } from "./identity";
+import { CPF_SESSION_TTL_MS, IdentityService } from "./identity";
 import { extractCustomerMoneyValues, extractMoneyValues, formatBRL, guardText } from "./guard";
+import { acceptsCancel, asksAboutOtherPerson, asksForMore, asksToCancel, claimsReservation, customerDroppedIt, isTeamOnly, promisesTeam, wantsStockNotice } from "./team";
 import { localDay } from "../store/db";
 import { callerNational, digitsOnly, registeredToJid, samePhone } from "./phone";
 
@@ -109,6 +110,10 @@ const OPT_IN_RE = /^(voltar|voltar avisos|reativar|reativar avisos|quero receber
 const GAVE_UP_RE = /\b(cancela|cancelar|cancele|cancelou|cancelei|desisti|desisto|nao quero mais|nao vou (mais )?(buscar|pegar|querer|passar)|pode tirar|tira (a|as|o|os|minha|minhas) reserva|pode liberar|libera (a|as) reserva)/;
 /** Cliente pedindo crediário / fiado / marcar na conta: a equipe sempre decide. */
 const STORE_CREDIT_RE = /credi[aá]rio|\bfiado\b|\bcarn[eê]\b|caderneta|marca(r)?\s+(na|no)\s+(minha\s+|meu\s+)?(conta|ficha|nome|caderno)|\bpendura(r)?\b/i;
+/** Vai no lugar de uma resposta que insiste em confirmar uma reserva que não existe. */
+export const SAFE_RESERVATION_REPLY = "Ainda não consegui confirmar a reserva por aqui. Vou pedir para a equipe ver isso e te responder, tá?";
+/** A IA disse ao cliente que a equipe ia ver, mas não chamou ninguém. */
+export const PROMISED_TEAM_REASON = "a IA disse ao cliente que a equipe vai ver";
 /** Pendência de triagem sem ninguém da equipe mexer por mais que isso: o cliente voltou com outro assunto. */
 const TRIAGE_STALE_MS = 12 * 60 * 60 * 1000;
 
@@ -763,6 +768,21 @@ export class Engine extends EventEmitter<EngineEvents> {
           result = retry;
         }
       }
+      // Confirmou uma reserva que não existe: refaz só o texto (sem repetir ações). Errou de novo, vai um texto seguro.
+      if (!run.abandoned && result.reply && this.falseReservation(conv.id, result.reply)) {
+        this.log("info", "refazendo resposta da IA: confirmou uma reserva que não existe");
+        const why =
+          "Sua resposta anterior disse que o produto está separado ou reservado, mas NÃO existe reserva para este cliente. Refaça a resposta sem afirmar isso. " +
+          "Se ele pediu para separar, diga que a equipe vai confirmar com ele.";
+        // se a IA cair aqui, não recomeça o atendimento (repetiria as ações): manda o texto seguro
+        const again = await this.runAi(conv.id, true, why, triage).catch(() => null);
+        for (const v of again?.state.money ?? []) result.state.money.add(v);
+        const fixed = again?.reply && !this.falseReservation(conv.id, again.reply) ? again.reply : null;
+        if (!fixed) result.state.handoffReason ??= "confirmar reserva com o cliente";
+        result = { reply: fixed ?? SAFE_RESERVATION_REPLY, state: result.state };
+      }
+      // a loja precisa saber que o sistema recusou a reserva, mesmo que a IA esqueça de chamar
+      if (result.state.reserveFailed && !result.state.reserved) result.state.handoffReason ??= "falha ao reservar";
     } catch (e) {
       if (run.abandoned) return;
       if (isTransient(e)) return this.retryLater(conv.id, e, "ao gerar resposta");
@@ -818,8 +838,12 @@ export class Engine extends EventEmitter<EngineEvents> {
     const askedStoreCredit = fresh.some((m) => STORE_CREDIT_RE.test(store.getMessage(m.id)?.transcript ?? m.text ?? ""));
     if (askedStoreCredit && !state.handoffReason) state.handoffReason = "cliente quer crediário";
     if (state.sendLocation) await this.sendStoreLocation(conv.id, "ia").catch((e) => this.log("warn", "falha ao enviar a localização", e));
-    if (state.triageResolved && triage && !state.handoffReason) this.resolveTriage(conv.id, state.triageResolved);
+    const promised = Boolean(reply && promisesTeam(reply));
+    // se a resposta ainda conta com a equipe, a pendência continua aberta
+    if (state.triageResolved && triage && !state.handoffReason && !promised) this.resolveTriage(conv.id, state.triageResolved);
     if (state.handoffReason) return this.handoff(conv.id, state.handoffReason, false);
+    // prometeu a equipe sem chamar: chama agora, senão o cliente espera e ninguém fica sabendo
+    if (promised && store.getConversation(conv.id)?.state !== "precisa_humano") return this.handoff(conv.id, PROMISED_TEAM_REASON, false);
     if (!reply && !state.photos.length) return this.handoff(conv.id, "a IA não soube responder");
   }
 
@@ -895,6 +919,43 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (list.some((w) => w.conversationId === conversationId && w.productId === productId && w.status === "waiting")) return;
     list.push({ conversationId, productId, description, at: this.now(), status: "waiting" });
     this.deps.store.setKv("waitlist", list.slice(-500));
+  }
+
+  /** Falas do cliente que estão sendo respondidas, as anteriores e a última mensagem da loja antes delas. */
+  private currentTurn(conversationId: string): { current: string[]; earlier: string[]; lastStore: string | null } {
+    const msgs = this.deps.store.listMessages(conversationId, 20).filter((m) => m.origin !== "sistema");
+    const text = (m: ChatMessage) => m.transcript ?? m.text ?? "";
+    let start = msgs.length;
+    while (start > 0 && msgs[start - 1]!.origin === "consumidor") start--;
+    const before = msgs.slice(0, start);
+    return {
+      current: msgs.slice(start).map(text),
+      earlier: before.filter((m) => m.origin === "consumidor").slice(-2).map(text),
+      lastStore: before.length ? text(before[before.length - 1]!) : null,
+    };
+  }
+
+  private asksAboutOtherPerson(conversationId: string): boolean {
+    const since = this.now() - CPF_SESSION_TTL_MS;
+    return asksAboutOtherPerson(
+      this.deps.store
+        .listMessages(conversationId, 60)
+        .filter((m) => m.origin === "consumidor" && m.createdAt >= since)
+        .map((m) => m.transcript ?? m.text ?? ""),
+    );
+  }
+
+  /** A resposta diz que está separado, mas não há reserva (nem a equipe disse isso ao cliente). */
+  private falseReservation(conversationId: string, reply: string): boolean {
+    if (!claimsReservation(reply)) return false;
+    const store = this.deps.store;
+    if (store.listReservations(300).some((r) => r.conversationId === conversationId && ["created", "pending_approval", "completed"].includes(r.status))) return false;
+    return !store.listMessages(conversationId, 30).some((m) => m.origin !== "consumidor" && m.origin !== "ia" && m.origin !== "sistema" && claimsReservation(m.text ?? ""));
+  }
+
+  private customerWantsStockNotice(conversationId: string): boolean {
+    const t = this.currentTurn(conversationId);
+    return wantsStockNotice(t.earlier, t.current, t.lastStore);
   }
 
   listWaitlist(): WaitEntry[] {
@@ -1320,6 +1381,20 @@ export class Engine extends EventEmitter<EngineEvents> {
             addNote: (note) => !readOnly && this.addCustomerNote(conversationId, note),
             learnNickname: (apelido, termo, productId) =>
               !readOnly && Boolean(addNickname(store, { apelido, termo, origem: "ia", produtoId: productId }, this.now())),
+            asksAboutOtherPerson: () => this.asksAboutOtherPerson(conversationId),
+            askedToCancelSince: (at) => {
+              const turn = this.currentTurn(conversationId);
+              return (
+                acceptsCancel(turn.current, turn.lastStore) ||
+                store.listMessages(conversationId, 60).some((m) => m.origin === "consumidor" && m.createdAt > at && asksToCancel(m.transcript ?? m.text ?? ""))
+              );
+            },
+            askedMoreSince: (at) =>
+              store.listMessages(conversationId, 60).some((m) => m.origin === "consumidor" && m.createdAt > at && asksForMore(m.transcript ?? m.text ?? "")),
+            wantsStockNotice: () => this.customerWantsStockNotice(conversationId),
+            triageReason: triage,
+            customerDroppedIt: () => customerDroppedIt(this.currentTurn(conversationId).current),
+            askedStoreCredit: () => this.currentTurn(conversationId).current.some((t) => STORE_CREDIT_RE.test(t)),
             addWaitlist: (productId, description) => !readOnly && this.addWaitlist(conversationId, productId, description),
             activity: (label) => !readOnly && this.setActivity(conversationId, label),
             reserve: (input) => this.createReservation(conversationId, input),
@@ -1654,6 +1729,9 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (!conv) return;
     void notifyCustomer;
     const pauseUntil = opts.pause ? this.now() + this.s.attendance.pauseOnHumanMinutes * 60_000 : null;
+    // assunto novo não apaga da pendência um que só a equipe resolve ("pedido de desconto")
+    const open = conv.state === "precisa_humano" ? conv.handoffReason : null;
+    if (open && isTeamOnly(open) && !isTeamOnly(reason)) reason = open.includes(reason) ? open : `${open}; ${reason}`.slice(0, 240);
     const same = conv.state === "precisa_humano" && conv.handoffReason === reason;
     const updated = store.updateConversation(conversationId, { state: "precisa_humano", handoffReason: reason, aiPausedUntil: pauseUntil });
     if (conv.state !== "precisa_humano") store.setKv(`handoffAt:${conversationId}`, this.now());
