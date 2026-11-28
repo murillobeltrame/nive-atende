@@ -16,3 +16,6 @@ release/
 # sistema
 .DS_Store
 Thumbs.db
+
+# relatórios dos testes com clientes simulados
+evals/results/

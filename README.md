@@ -66,6 +66,7 @@ Parâmetros úteis: `?status=error`, `?terms=0`, `?setup=1`, `?page=ajustes&sect
 |---|---|
 | `npm run dev` | App em desenvolvimento |
 | `npm test` | Testes (motor, segurança, integração HTTP) |
+| `node scripts/eval.mjs` | Testes com clientes simulados e IA real; gastam créditos (veja [evals/README.md](evals/README.md)) |
 | `npm run typecheck` | Checagem de tipos (processo principal e interface) |
 | `npm run build` | Gera `dist/` |
 | `npm run dist:win` | Instalador do Windows (`release/`) |
