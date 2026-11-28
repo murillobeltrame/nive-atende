@@ -2,6 +2,7 @@
 import { EventEmitter } from "node:events";
 import { prettyName, toWhatsApp } from "../ai/format";
 import { classifyTopic } from "../ai/topic";
+import { checkBeforeSending } from "../ai/triage";
 import { messageText } from "../ai/openai";
 import { activeModel, transcribeModelFor } from "../../shared/ai-catalog";
 import { normalizeName } from "../nive/client";
@@ -22,7 +23,7 @@ import { newRunState, runTool, toolsFor, type ToolRunState } from "../ai/tools";
 import type { Transcoder } from "../audio/transcode";
 import { CPF_SESSION_TTL_MS, IdentityService } from "./identity";
 import { extractCustomerMoneyValues, extractMoneyValues, formatBRL, guardText } from "./guard";
-import { acceptsCancel, asksAboutOtherPerson, asksForMore, asksToCancel, claimsReservation, customerDroppedIt, isTeamOnly, promisesTeam, wantsStockNotice } from "./team";
+import { acceptsCancel, asksAboutOtherPerson, asksForMore, asksToCancel, claimsReservation, customerDroppedIt, isTeamOnly, mustReply, promisesTeam, wantsStockNotice } from "./team";
 import { localDay } from "../store/db";
 import { callerNational, digitsOnly, registeredToJid, samePhone } from "./phone";
 
@@ -139,10 +140,27 @@ const RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 /** Tempo máximo de um atendimento; passou disso, considera travado, libera a conversa e tenta de novo. */
 const PROCESS_TIMEOUT_MS = 5 * 60_000;
 
-/** Um atendimento em andamento. "abandoned" = estourou o tempo máximo: não pode mais enviar nada. */
+/** Ao devolver para a IA, ela só analisa o que o cliente mandou sem resposta até este tempo atrás. */
+const RETURN_REVIEW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Um atendimento em andamento. "abandoned" = estourou o tempo máximo; "taken" = alguém da loja assumiu
+ * (mesmo que já tenha devolvido: o rascunho foi escrito antes disso). Nos dois casos, o resultado é descartado.
+ */
 interface Run {
   abandoned: boolean;
+  taken: boolean;
 }
+
+function stopped(run: Run): boolean {
+  return run.abandoned || run.taken;
+}
+
+/** Registro de quando a IA conclui que não precisa responder. */
+export const NO_REPLY_LABEL = "Não precisava responder";
+
+/** O que aconteceu com uma mensagem automática depois da triagem. */
+type AutoSend = "sent" | "held" | "skipped" | "unavailable";
 
 function isTransient(e: unknown): e is AiError {
   return e instanceof AiError && (e.kind === "unavailable" || e.kind === "rate_limit");
@@ -219,6 +237,14 @@ export class Engine extends EventEmitter<EngineEvents> {
   /** IDs de mensagens que o app está enviando agora (para não confundir com resposta do celular). */
   private readonly inFlight = new Set<string>();
   private inFlightCount = 0;
+  /** Atendimento em andamento em cada conversa (para cancelar quando alguém assume). */
+  private readonly runs = new Map<string, Run>();
+  /** Muda toda vez que a conversa é assumida ou devolvida: o que foi decidido antes não vale mais. */
+  private readonly epochs = new Map<string, number>();
+  /** Quando a conversa foi devolvida com mensagem sem resposta (conta a partir daí, não da chegada). */
+  private readonly returnedAt = new Map<string, number>();
+  /** Mensagens que saíram deste número e ainda não se sabe se são do app ou do celular. */
+  private readonly unknownFromMe = new Map<string, Set<string>>();
 
   constructor(private readonly deps: EngineDeps) {
     super();
@@ -329,8 +355,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (optOut || (OPT_IN_RE.test(short) && this.autoMessagesOff(conv.id))) {
       store.markProcessed([msg.id]);
       this.setAutoMessages(conv.id, !optOut, "cliente");
-      const paused = Boolean(updated.aiPausedUntil && updated.aiPausedUntil > this.now());
-      if (s.attendance.autoEnabled && !paused && !this.deps.blockedReason()) {
+      if (s.attendance.autoEnabled && !this.isHeld(conv.id) && !this.deps.blockedReason()) {
         await this.sendAiText(
           conv.id,
           optOut
@@ -345,7 +370,7 @@ export class Engine extends EventEmitter<EngineEvents> {
 
     // humano em atendimento: só avisa (a pausa do antigo limite diário de respostas não vale mais)
     const oldLimitPause = updated.handoffReason?.startsWith("limite diário de respostas") ?? false;
-    if (!oldLimitPause && updated.aiPausedUntil && updated.aiPausedUntil > this.now()) {
+    if (!oldLimitPause && this.isHeld(conv.id)) {
       store.markProcessed([msg.id]);
       if (s.app.notify === "humano" && updated.state !== "ia") {
         this.emit("notify", { kind: "message", title: updated.customerName ?? updated.displayName, body: preview(msg), conversationId: conv.id });
@@ -375,10 +400,22 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (this.inFlight.has(m.waMessageId)) return;
     // Pode ser o eco de um envio do app que ainda não recebeu a resposta HTTP: espera um pouco.
     const grace = this.inFlightCount > 0 ? (this.deps.echoGraceMs ?? 4000) : Math.min(this.deps.echoGraceMs ?? 4000, 1500);
+    // enquanto não se sabe de quem é, a IA não envia nada nesta conversa
+    const unknown = this.unknownFromMe.get(m.remoteJid) ?? new Set<string>();
+    this.unknownFromMe.set(m.remoteJid, unknown.add(m.waMessageId));
     this.setTimer(() => {
+      unknown.delete(m.waMessageId);
+      if (!unknown.size && this.unknownFromMe.get(m.remoteJid) === unknown) this.unknownFromMe.delete(m.remoteJid);
       if (store.getMessageByWaId(m.waMessageId) || this.inFlight.has(m.waMessageId)) return;
       this.recordPhoneReply(m);
     }, grace);
+  }
+
+  /** Espera descobrir se a mensagem que acabou de sair é do celular da loja (poucos segundos). */
+  private async settleFromMe(conversationId: string): Promise<void> {
+    const pending = () =>
+      [...(this.unknownFromMe.get(conversationId) ?? [])].some((id) => !this.inFlight.has(id) && !this.deps.store.getMessageByWaId(id));
+    while (pending()) await new Promise<void>((resolve) => this.setTimer(resolve, 200));
   }
 
   /** Resposta enviada pela loja fora do app (celular / WhatsApp Web): marca como humana e pausa a IA. */
@@ -402,23 +439,15 @@ export class Engine extends EventEmitter<EngineEvents> {
     });
     if (m.base64 && msg.hasMedia) store.saveMedia(msg.id, m.mimetype ?? "application/octet-stream", Buffer.from(m.base64, "base64"));
     this.emit("message", msg);
-    const wasPaused = conv.aiPausedUntil !== null && conv.aiPausedUntil > this.now() && conv.state === "humano";
-    const pauseUntil = this.now() + this.s.attendance.pauseOnHumanMinutes * 60_000;
+    const changed = this.hold(conv.id);
     const updated = store.updateConversation(conv.id, {
       lastMessageAt: Math.max(conv.lastMessageAt ?? 0, msg.createdAt),
       lastPreview: preview(msg),
       lastOrigin: "humano_celular",
-      state: conv.state === "ignorado" ? "ignorado" : "humano",
-      aiPausedUntil: pauseUntil,
-      handoffReason: null,
       humanRepliesCount: conv.humanRepliesCount + 1,
     });
     store.addUsage(this.now(), { humanReplies: 1 });
-    this.cancelSchedule(conv.id);
-    store.markProcessed(store.listUnprocessed(conv.id).map((x) => x.id));
-    if (!wasPaused && conv.state !== "ignorado") {
-      this.addSystemEvent(conv.id, "paused_by_phone", `Respondido pelo celular · IA pausada até ${this.fmtTime(pauseUntil)}`);
-    }
+    if (changed) this.addSystemEvent(conv.id, "paused_by_phone", "Respondido pelo celular · IA pausada até você devolver a conversa");
     this.emit("conversation", store.getConversation(updated.id)!);
     this.emit("usage");
   }
@@ -548,6 +577,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     const sent = store.listMessages(conversationId, 50).some((m) => m.origin === "ia" && m.createdAt >= startedAt);
     const after = store.getConversation(conversationId)!;
     if (sent) return { sent: true, message: "A IA respondeu o cliente." };
+    if (after.state === "humano") return { sent: false, message: "A IA não respondeu: alguém da loja assumiu a conversa." };
     if (after.state === "precisa_humano" && after.handoffReason) return { sent: false, message: `A IA não respondeu: ${after.handoffReason}.` };
     return { sent: false, message: "A IA não conseguiu responder agora. Tente de novo em instantes." };
   }
@@ -559,7 +589,8 @@ export class Engine extends EventEmitter<EngineEvents> {
       this.rerun.add(conversationId);
       return current;
     }
-    const run: Run = { abandoned: false };
+    const run: Run = { abandoned: false, taken: false };
+    this.runs.set(conversationId, run);
     let watchdog: unknown;
     const stuck = new Promise<never>((_, reject) => {
       watchdog = this.setTimer(() => {
@@ -571,6 +602,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     work.catch(() => undefined); // se foi abandonado, o erro tardio não interessa
     const p = Promise.race([work, stuck])
       .catch((e) => {
+        if (run.taken) return this.log("warn", "atendimento interrompido: alguém da loja assumiu", e);
         if (run.abandoned) {
           // travou (envio ou consulta que nunca terminou): libera a conversa e tenta de novo
           this.stopTyping(conversationId);
@@ -586,6 +618,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       .finally(() => {
         this.clearTimer(watchdog);
         this.running.delete(conversationId);
+        if (this.runs.get(conversationId) === run) this.runs.delete(conversationId);
         // terminou sem agendar nova tentativa: zera a contagem
         if (this.retries.get(conversationId)?.timer === null) this.retries.delete(conversationId);
         if (this.rerun.delete(conversationId)) void this.process(conversationId);
@@ -599,14 +632,36 @@ export class Engine extends EventEmitter<EngineEvents> {
     for (const id of this.deps.store.conversationsWithUnprocessed()) await this.process(id);
   }
 
-  /** Volta para "IA" as conversas cuja pausa de humano expirou. */
-  sweepExpiredPauses(): void {
-    const now = this.now();
-    for (const c of this.deps.store.listConversations("humano")) {
-      if (c.aiPausedUntil && c.aiPausedUntil <= now) {
-        this.emit("conversation", this.deps.store.updateConversation(c.id, { state: "ia", aiPausedUntil: null }));
-      }
-    }
+  // ======================================================================== quem está no controle
+  /** Alguém da loja está no controle: a IA não envia nada até a conversa ser devolvida. */
+  private isHeld(conversationId: string): boolean {
+    const c = this.deps.store.getConversation(conversationId);
+    return Boolean(c && (c.state === "humano" || (c.aiPausedUntil && c.aiPausedUntil > this.now())));
+  }
+
+  private bumpEpoch(conversationId: string): void {
+    this.epochs.set(conversationId, (this.epochs.get(conversationId) ?? 0) + 1);
+  }
+
+  /**
+   * Alguém da loja assumiu (digitou, gravou, enviou, respondeu pelo celular ou clicou em Assumir): cancela na hora
+   * o que a IA estiver preparando. Não tem prazo, só volta com "Devolver para a IA". Devolve true se mudou.
+   */
+  private hold(conversationId: string): boolean {
+    const store = this.deps.store;
+    const run = this.runs.get(conversationId);
+    if (run) run.taken = true;
+    this.rerun.delete(conversationId);
+    this.returnedAt.delete(conversationId);
+    this.regenerations.delete(conversationId);
+    this.bumpEpoch(conversationId);
+    this.cancelSchedule(conversationId);
+    this.stopTyping(conversationId);
+    store.markProcessed(store.listUnprocessed(conversationId).map((m) => m.id));
+    const conv = store.getConversation(conversationId);
+    if (!conv || conv.state === "ignorado" || conv.state === "humano") return false;
+    store.updateConversation(conversationId, { state: "humano", aiPausedUntil: null, handoffReason: null });
+    return true;
   }
 
   private async processOnce(conversationId: string, run: Run): Promise<void> {
@@ -627,13 +682,13 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
     if (conv.state === "ignorado") return store.markProcessed(ids);
     if (!forced && !s.attendance.autoEnabled) return store.markProcessed(ids);
-    if (!forced && conv.aiPausedUntil && conv.aiPausedUntil > this.now()) return store.markProcessed(ids);
+    if (this.isHeld(conv.id)) return store.markProcessed(ids);
     // Encaminhada para a equipe (triagem): a IA continua atendendo e analisa a nova mensagem, mas a pendência
     // segue marcada até alguém da equipe responder, marcar como resolvida ou a própria IA resolver.
     // Pendência muito antiga sem ninguém mexer: o cliente voltou com outro assunto, recomeça do zero.
     const handoffAt = store.getKv<number>(`handoffAt:${conv.id}`) ?? 0;
     const triageStale = conv.state === "precisa_humano" && this.now() - handoffAt > TRIAGE_STALE_MS;
-    if (conv.state === "humano" || triageStale) {
+    if (triageStale) {
       conv = store.updateConversation(conv.id, { state: "ia", aiPausedUntil: null, handoffReason: null });
       this.emit("conversation", conv);
     } else if (conv.state === "precisa_humano" && conv.aiPausedUntil) {
@@ -644,7 +699,9 @@ export class Engine extends EventEmitter<EngineEvents> {
 
     // Mensagens antigas (chegaram com o app desligado): não responde automaticamente.
     const windowMs = s.attendance.catchUpWindowMinutes * 60_000;
-    const fresh = forced ? pending : pending.filter((m) => this.now() - m.createdAt <= windowMs);
+    // devolvida para a IA: o que já estava esperando conta a partir da devolução
+    const returned = this.returnedAt.get(conv.id) ?? 0;
+    const fresh = forced ? pending : pending.filter((m) => this.now() - Math.max(m.createdAt, m.createdAt <= returned ? returned : 0) <= windowMs);
     if (!fresh.length) {
       store.markProcessed(ids);
       return this.handoff(conv.id, "mensagem recebida com o atendimento parado", false);
@@ -654,8 +711,13 @@ export class Engine extends EventEmitter<EngineEvents> {
       store.markProcessed(ids);
       const last = store.getOutOfHoursNoticeAt(conv.id);
       if ((!last || this.now() - last > OUT_OF_HOURS_NOTICE_INTERVAL_MS) && !this.isRecentlyPersonal(conv.id)) {
-        await this.sendAiText(conv.id, s.attendance.outOfHoursMessage, { countsAsAiReply: false });
-        store.updateConversation(conv.id, { outOfHoursNoticeAt: this.now() });
+        const result = await this.sendAutomatic(
+          conv.id,
+          "o cliente escreveu com a loja fechada; avisar do horário (não faz sentido se ele só agradeceu, confirmou ou se despediu)",
+          s.attendance.outOfHoursMessage,
+        );
+        if (result === "sent") store.updateConversation(conv.id, { outOfHoursNoticeAt: this.now() });
+        else if (result === "unavailable") this.handoff(conv.id, "cliente escreveu fora do horário e o aviso não foi enviado");
       }
       return;
     }
@@ -663,6 +725,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     // conversa pessoal do dono com esse contato? então não interfere
     if (!forced && s.attendance.onlyStoreTopics && !this.inActiveAiConversation(conv.id)) {
       const verdict = await this.checkTopic(conv.id);
+      if (stopped(run)) return;
       if (verdict && !verdict.store) {
         store.markProcessed(ids);
         store.setKv(`personal:${conv.id}`, this.now());
@@ -681,7 +744,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.markAsRead(conv.id);
     this.startTyping(conv.id);
     try {
-      await this.replyWithAi(conv, fresh, ids, run);
+      await this.replyWithAi(conv, fresh, ids, run, forced);
     } finally {
       if (!run.abandoned) this.stopTyping(conv.id);
     }
@@ -694,7 +757,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.log("warn", `falha passageira da IA ${what} (${e.kind}): ${e.message}; nova tentativa em ${wait / 1000} s`);
   }
 
-  private async replyWithAi(conversation: Conversation, fresh: ChatMessage[], ids: string[], run: Run): Promise<void> {
+  private async replyWithAi(conversation: Conversation, fresh: ChatMessage[], ids: string[], run: Run, forced: boolean): Promise<void> {
     const store = this.deps.store;
     const s = this.s;
     let conv = conversation;
@@ -712,11 +775,11 @@ export class Engine extends EventEmitter<EngineEvents> {
       try {
         ok = await this.transcribeMessage(m);
       } catch (e) {
-        if (run.abandoned) return;
+        if (stopped(run)) return;
         if (isTransient(e)) return this.retryLater(conv.id, e, "ao transcrever áudio");
         throw e;
       }
-      if (run.abandoned) return;
+      if (stopped(run)) return;
       if (!ok) {
         store.markProcessed(ids);
         return this.handoff(conv.id, "não foi possível entender o áudio");
@@ -756,31 +819,33 @@ export class Engine extends EventEmitter<EngineEvents> {
     const triage = conv.state === "precisa_humano" ? (conv.handoffReason ?? "assunto que precisa da equipe") : null;
 
     let result: { reply: string | null; state: ToolRunState };
+    // pedido do lojista ("Responder com a IA") sempre tem resposta; fora isso, a IA pode concluir que não precisa
+    const ai = { run, canSkip: !forced };
     try {
-      result = await this.runAi(conv.id, false, undefined, triage);
+      result = await this.runAi(conv.id, false, undefined, triage, ai);
       // Resposta com valor que não veio do sistema, ou sem resposta: tenta de novo uma vez, com o motivo,
       // antes de passar para humano (a maioria era conta de cabeça ou valor repetido do cliente).
-      if (!run.abandoned && !result.state.sideEffect && !result.state.handoffReason) {
+      if (!stopped(run) && !result.state.noReply && !result.state.sideEffect && !result.state.handoffReason) {
         const bad = result.reply ? this.findUnconfirmedMoney(conv.id, result.reply, result.state) : [];
         const empty = !result.reply && !result.state.photos.length;
         if (bad.length || empty) {
           const why = bad.length
             ? `Sua resposta anterior citou ${bad.map(formatBRL).join(", ")}, valor que não veio das ferramentas. Refaça a resposta: para preço use buscar_produto, para total ou mais de uma unidade use calcular_total, e cite só valores devolvidos pelas ferramentas (ou não cite valor).`
-            : "Você não respondeu ao cliente. Responda agora a última mensagem dele, usando as ferramentas se precisar.";
+            : `Você não respondeu ao cliente. Leia a conversa de novo e responda a última mensagem dele, usando as ferramentas se precisar${forced ? "" : ", ou use nao_responder se ele não espera resposta"}.`;
           this.log("info", `refazendo resposta da IA: ${bad.length ? `valor não confirmado (${bad.map(formatBRL).join(", ")})` : "resposta vazia"}`);
-          const retry = await this.runAi(conv.id, false, why, triage);
+          const retry = await this.runAi(conv.id, false, why, triage, ai);
           for (const a of result.state.actions) retry.state.actions.unshift(a);
           result = retry;
         }
       }
       // Confirmou uma reserva que não existe: refaz só o texto (sem repetir ações). Errou de novo, vai um texto seguro.
-      if (!run.abandoned && result.reply && this.falseReservation(conv.id, result.reply)) {
+      if (!stopped(run) && result.reply && this.falseReservation(conv.id, result.reply)) {
         this.log("info", "refazendo resposta da IA: confirmou uma reserva que não existe");
         const why =
           "Sua resposta anterior disse que o produto está separado ou reservado, mas NÃO existe reserva para este cliente. Refaça a resposta sem afirmar isso. " +
           "Se ele pediu para separar, diga que a equipe vai confirmar com ele.";
         // se a IA cair aqui, não recomeça o atendimento (repetiria as ações): manda o texto seguro
-        const again = await this.runAi(conv.id, true, why, triage).catch(() => null);
+        const again = await this.runAi(conv.id, true, why, triage, { run }).catch(() => null);
         for (const v of again?.state.money ?? []) result.state.money.add(v);
         const fixed = again?.reply && !this.falseReservation(conv.id, again.reply) ? again.reply : null;
         if (!fixed) result.state.handoffReason ??= "confirmar reserva com o cliente";
@@ -789,7 +854,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       // a loja precisa saber que o sistema recusou a reserva, mesmo que a IA esqueça de chamar
       if (result.state.reserveFailed && !result.state.reserved) result.state.handoffReason ??= "falha ao reservar";
     } catch (e) {
-      if (run.abandoned) return;
+      if (stopped(run)) return;
       if (isTransient(e)) return this.retryLater(conv.id, e, "ao gerar resposta");
       if (e instanceof AiError && (e.kind === "no_credit" || e.kind === "invalid_key")) {
         // deixa as mensagens aguardando; o monitor de status mostra o problema e retoma quando voltar
@@ -807,10 +872,18 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.emit("aiOk");
     // estourou o tempo máximo e outra tentativa já assumiu: não envia nada
     if (run.abandoned) return;
+    // alguém da loja assumiu enquanto a IA pensava: descarta a resposta (o que ela já fez continua registrado)
+    if (run.taken) {
+      for (const a of result.state.actions) store.addAiAction(conv.id, { at: this.now(), label: a.label, kind: a.kind });
+      store.addAiAction(conv.id, { at: this.now(), label: "Não enviou a resposta: alguém da loja assumiu a conversa", kind: "info" });
+      this.emit("conversation", store.getConversation(conv.id)!);
+      return;
+    }
     // Chegou mensagem nova enquanto a IA pensava? Descarta o rascunho e responde tudo de uma vez.
     const arrivedMeanwhile = store.listUnprocessed(conv.id).filter((m) => !ids.includes(m.id));
     const regen = this.regenerations.get(conv.id) ?? 0;
-    if (arrivedMeanwhile.length && !result.state.sideEffect && regen < 3) {
+    // ("não precisa responder" nunca vale para uma mensagem que a IA ainda não leu)
+    if (arrivedMeanwhile.length && !result.state.sideEffect && (regen < 3 || result.state.noReply)) {
       this.regenerations.set(conv.id, regen + 1);
       // a mensagem nova já agendou o atendimento (e espera o cliente parar de digitar)
       if (!this.timers.has(conv.id)) this.rerun.add(conv.id);
@@ -823,6 +896,13 @@ export class Engine extends EventEmitter<EngineEvents> {
     for (const a of state.actions) store.addAiAction(conv.id, { at: this.now(), label: a.label, kind: a.kind });
     if (state.actions.length) this.emit("conversation", store.getConversation(conv.id)!);
 
+    if (state.noReply) {
+      store.addAiAction(conv.id, { at: this.now(), label: `${NO_REPLY_LABEL}: ${state.noReply}`, kind: "info" });
+      if (state.triageResolved && triage) this.resolveTriage(conv.id, state.triageResolved);
+      this.emit("conversation", store.getConversation(conv.id)!);
+      return;
+    }
+
     // validação final: valores em R$ citados precisam ter vindo das ferramentas ou da conversa
     if (reply) {
       const invalid = this.findUnconfirmedMoney(conv.id, reply, state);
@@ -831,18 +911,26 @@ export class Engine extends EventEmitter<EngineEvents> {
       }
     }
 
+    // conferido de novo antes de cada envio: quem assumiu no meio não recebe mais nada da IA por cima
+    const allowed = () => !run.taken && !this.isHeld(conv.id);
     const photos = state.photos.slice(0, 2);
     if (photos.length === 1 && reply && reply.length <= 1000) {
       // uma foto: vai junto com a resposta, como legenda (uma mensagem só, como no WhatsApp)
-      await this.sendAiMedia(conv.id, photos[0]!.url, photos[0]!.caption, reply);
+      await this.sendAiMedia(conv.id, photos[0]!.url, photos[0]!.caption, reply, allowed);
     } else {
-      for (const photo of photos) await this.sendAiMedia(conv.id, photo.url, photo.caption, null);
-      if (reply) await this.sendAiText(conv.id, reply, { countsAsAiReply: true });
+      for (const photo of photos) if (allowed()) await this.sendAiMedia(conv.id, photo.url, photo.caption, null, allowed);
+      if (reply && allowed()) await this.sendAiText(conv.id, reply, { countsAsAiReply: true, allowed });
     }
+    if (!allowed()) return;
     // crediário é sempre decisão da equipe, mesmo que a IA não tenha chamado a transferência
     const askedStoreCredit = fresh.some((m) => STORE_CREDIT_RE.test(store.getMessage(m.id)?.transcript ?? m.text ?? ""));
     if (askedStoreCredit && !state.handoffReason) state.handoffReason = "cliente quer crediário";
-    if (state.sendLocation) await this.sendStoreLocation(conv.id, "ia").catch((e) => this.log("warn", "falha ao enviar a localização", e));
+    if (state.sendLocation) {
+      await this.settleFromMe(conv.id);
+      if (!allowed()) return;
+      await this.sendStoreLocation(conv.id, "ia").catch((e) => this.log("warn", "falha ao enviar a localização", e));
+      if (!allowed()) return;
+    }
     const promised = Boolean(reply && promisesTeam(reply));
     // se a resposta ainda conta com a equipe, a pendência continua aberta
     if (state.triageResolved && triage && !state.handoffReason && !promised) this.resolveTriage(conv.id, state.triageResolved);
@@ -889,9 +977,86 @@ export class Engine extends EventEmitter<EngineEvents> {
   private proactiveAllowed(conversationId: string): boolean {
     const c = this.deps.store.getConversation(conversationId);
     if (!c || c.state === "ignorado" || c.state === "precisa_humano") return false;
-    if (c.aiPausedUntil && c.aiPausedUntil > this.now()) return false;
+    if (this.isHeld(conversationId)) return false;
     if (this.autoMessagesOff(conversationId)) return false;
     return true;
+  }
+
+  /** A IA está atendendo ou vai responder esta conversa agora. */
+  private isBusy(conversationId: string): boolean {
+    return this.running.has(conversationId) || this.timers.has(conversationId) || this.deps.store.listUnprocessed(conversationId).length > 0;
+  }
+
+  private lastRealMessage(conversationId: string): ChatMessage | null {
+    return this.deps.store.listMessages(conversationId, 60).filter((m) => m.origin !== "sistema").at(-1) ?? null;
+  }
+
+  /** Muda quando chega ou sai mensagem, e quando alguém assume ou devolve a conversa. */
+  private contextMark(conversationId: string): string {
+    const last = this.lastRealMessage(conversationId);
+    return `${last?.id ?? ""}|${last?.status ?? ""}|${this.epochs.get(conversationId) ?? 0}`;
+  }
+
+  /** A IA lê a conversa e decide se a mensagem pronta ainda faz sentido. null = não deu para decidir. */
+  private async triageSend(conversationId: string, purpose: string, text: string): Promise<{ send: boolean; reason: string } | null> {
+    const store = this.deps.store;
+    const last = this.lastRealMessage(conversationId);
+    const who: Partial<Record<ChatMessage["origin"], string>> = { consumidor: "do cliente", ia: "da IA", humano_app: "da equipe da loja", humano_celular: "da equipe da loja" };
+    const at = (ts: number) => new Date(ts).toLocaleString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    try {
+      const v = await checkBeforeSending(this.deps.ai, activeModel(this.s), {
+        history: this.buildHistory(conversationId, true),
+        purpose,
+        text,
+        lastMessage: `${last ? `${who[last.origin] ?? "da loja"}, ${at(last.createdAt)}` : "nenhuma"}. Agora: ${at(this.now())}.`,
+      });
+      const cost = estimateChatCost(activeModel(this.s), v.inputTokens, v.outputTokens);
+      store.addUsage(this.now(), { inputTokens: v.inputTokens, outputTokens: v.outputTokens, costUsd: cost });
+      const c = store.getConversation(conversationId);
+      if (c) store.updateConversation(conversationId, { costUsd: c.costUsd + cost });
+      return v;
+    } catch (e) {
+      this.log("warn", "mensagem automática não enviada: a triagem falhou", e);
+      return null;
+    }
+  }
+
+  /**
+   * Único caminho das mensagens prontas. Ninguém no controle, triagem da conversa e, na hora de enviar,
+   * confere se nada mudou desde a triagem (mudou: analisa de novo). Na dúvida, não envia.
+   * "quiet" (iniciativa da loja): não interrompe um atendimento e, se algo mudar, fica para a próxima rodada.
+   */
+  private async sendAutomatic(
+    conversationId: string,
+    purpose: string,
+    text: string,
+    opts: { quiet?: boolean; since?: string; still?: () => boolean; countsAsAiReply?: boolean } = {},
+  ): Promise<AutoSend> {
+    const ok = () => !this.isHeld(conversationId) && (opts.still?.() ?? true) && !(opts.quiet && this.isBusy(conversationId));
+    for (let attempt = 0; attempt < (opts.quiet ? 1 : 3); attempt++) {
+      if (this.isHeld(conversationId)) return "held";
+      const mark = this.contextMark(conversationId);
+      if (!ok() || (opts.since !== undefined && opts.since !== mark)) return "unavailable";
+      const verdict = await this.triageSend(conversationId, purpose, text);
+      if (this.isHeld(conversationId)) return "held";
+      if (!verdict) return "unavailable";
+      if (!ok() || this.contextMark(conversationId) !== mark) continue;
+      if (!verdict.send) {
+        this.deps.store.addAiAction(conversationId, {
+          at: this.now(),
+          label: `Não enviou mensagem automática: ${verdict.reason || "não precisava"}`,
+          kind: "info",
+        });
+        this.emit("conversation", this.deps.store.getConversation(conversationId)!);
+        return "skipped";
+      }
+      const sent = await this.sendAiText(conversationId, text, {
+        countsAsAiReply: opts.countsAsAiReply ?? false,
+        allowed: () => ok() && this.contextMark(conversationId) === mark,
+      });
+      if (sent) return "sent";
+    }
+    return this.isHeld(conversationId) ? "held" : "unavailable";
   }
 
   // ---------------------------------------------------------------- mensagens automáticas (opt-out)
@@ -940,6 +1105,21 @@ export class Engine extends EventEmitter<EngineEvents> {
     };
   }
 
+  /** Por que a IA não pode ficar sem responder agora (null = pode). */
+  private mustReplyReason(conversationId: string): string | null {
+    const msgs = this.deps.store.listMessages(conversationId, 60).filter((m) => m.origin !== "sistema" && m.status !== "deleted");
+    let start = msgs.length;
+    while (start > 0 && msgs[start - 1]!.origin === "consumidor") start--;
+    const current = msgs.slice(start);
+    if (current.some((m) => m.kind !== "text" && m.kind !== "sticker" && !(m.kind === "audio" && m.transcript))) return "o cliente mandou um arquivo";
+    if (current.some((m) => STORE_CREDIT_RE.test(m.transcript ?? m.text ?? ""))) return "o cliente falou em crediário";
+    const lastStore = start > 0 ? msgs[start - 1]! : null;
+    return mustReply(
+      current.map((m) => m.transcript ?? m.text ?? ""),
+      lastStore ? (lastStore.transcript ?? lastStore.text ?? "") : null,
+    );
+  }
+
   private asksAboutOtherPerson(conversationId: string): boolean {
     const since = this.now() - CPF_SESSION_TTL_MS;
     return asksAboutOtherPerson(
@@ -978,14 +1158,17 @@ export class Engine extends EventEmitter<EngineEvents> {
   private async checkBackInStock(): Promise<void> {
     if (this.s.attendance.backInStock === false) return;
     const store = this.deps.store;
-    const list = this.listWaitlist();
-    let changed = false;
+    // grava um de cada vez: a triagem demora, e um pedido novo pode entrar na lista enquanto isso
+    const setStatus = (w: WaitEntry, status: WaitEntry["status"]) =>
+      store.setKv(
+        "waitlist",
+        this.listWaitlist().map((x) => (x.conversationId === w.conversationId && x.productId === w.productId && x.at === w.at ? { ...x, status } : x)),
+      );
     const checked = new Map<string, boolean>();
-    for (const w of list) {
+    for (const w of this.listWaitlist()) {
       if (w.status !== "waiting") continue;
       if (this.now() - w.at > 30 * 86_400_000) {
-        w.status = "expired";
-        changed = true;
+        setStatus(w, "expired");
         continue;
       }
       if (!checked.has(w.productId)) {
@@ -996,16 +1179,21 @@ export class Engine extends EventEmitter<EngineEvents> {
         checked.set(w.productId, ok);
       }
       if (!checked.get(w.productId) || !this.proactiveAllowed(w.conversationId)) continue;
-      await this.sendAiText(
+      // a triagem já disse que não: só analisa de novo se a conversa andar
+      const skipKey = `stockSkip:${w.conversationId}:${w.productId}`;
+      const lastId = this.lastRealMessage(w.conversationId)?.id ?? "";
+      if (store.getKv<string>(skipKey) === lastId) continue;
+      const result = await this.sendAutomatic(
         w.conversationId,
+        `em ${new Date(w.at).toLocaleDateString("pt-BR")} o cliente pediu para ser avisado quando este produto chegasse, e ele chegou`,
         `Oi! Passando pra avisar que o *${prettyName(w.description)}* que você queria chegou 😊 Quer que eu separe pra você?${OPT_OUT_HINT}`,
-        { countsAsAiReply: false },
+        { quiet: true, still: () => this.proactiveAllowed(w.conversationId) },
       );
+      if (result === "skipped") store.setKv(skipKey, lastId);
+      if (result !== "sent") continue;
       store.addAiAction(w.conversationId, { at: this.now(), label: `Avisou que chegou: ${prettyName(w.description)}`, kind: "info" });
-      w.status = "notified";
-      changed = true;
+      setStatus(w, "notified");
     }
-    if (changed) store.setKv("waitlist", list);
   }
 
   private async remindReservations(): Promise<void> {
@@ -1039,12 +1227,14 @@ export class Engine extends EventEmitter<EngineEvents> {
         s.reservation.showDeadline !== false
           ? ` até ${new Date(r.expiresAt).toLocaleString("pt-BR", { weekday: "long", hour: "2-digit", minute: "2-digit" })}`
           : "";
-      await this.sendAiText(
+      const result = await this.sendAutomatic(
         r.conversationId,
+        "lembrar o cliente da reserva, que está perto de vencer e ainda não foi retirada",
         `Oi! Passando pra lembrar que o *${prettyName(r.productDescription)}* está separado pra você${prazo}. Consegue passar pra buscar? 😊${OPT_OUT_HINT}`,
-        { countsAsAiReply: false },
+        { quiet: true, still: () => this.proactiveAllowed(r.conversationId) && store.getReservation(r.id)?.status === "created" },
       );
-      store.addAiAction(r.conversationId, { at: this.now(), label: "Lembrou o cliente da reserva", kind: "info" });
+      if (result === "sent") store.addAiAction(r.conversationId, { at: this.now(), label: "Lembrou o cliente da reserva", kind: "info" });
+      else if (result === "unavailable") store.setKv(`remind:${r.id}`, null); // não deu para decidir: tenta na próxima rodada
     }
   }
 
@@ -1083,7 +1273,8 @@ export class Engine extends EventEmitter<EngineEvents> {
     const store = this.deps.store;
     const after = Math.max(1, s.attendance.followUpHours || 4) * 3_600_000;
     for (const c of store.listConversations("ia")) {
-      if (!this.proactiveAllowed(c.id) || this.running.has(c.id)) continue;
+      if (!this.proactiveAllowed(c.id) || this.isBusy(c.id)) continue;
+      const since = this.contextMark(c.id);
       const msgs = store.listMessages(c.id, 30).filter((m) => m.origin !== "sistema");
       const last = msgs.at(-1);
       const lastCustomer = [...msgs].reverse().find((m) => m.origin === "consumidor");
@@ -1099,8 +1290,13 @@ export class Engine extends EventEmitter<EngineEvents> {
         "O cliente parou de responder há algumas horas. Escreva UMA mensagem curta, leve e gentil retomando o assunto (ex.: perguntar se ficou alguma dúvida, se quer ver uma foto ou se prefere outra opção). Não insista, não repita a lista de produtos, não ofereça desconto e não diga que é um lembrete automático.",
       );
       if (!reply || this.findUnconfirmedMoney(c.id, reply, state).length) continue;
-      await this.sendAiText(c.id, reply, { countsAsAiReply: true });
-      store.addAiAction(c.id, { at: this.now(), label: "Retomou a conversa parada", kind: "info" });
+      const result = await this.sendAutomatic(c.id, "retomar uma conversa em que o cliente parou de responder", reply, {
+        quiet: true,
+        since,
+        still: () => this.proactiveAllowed(c.id),
+        countsAsAiReply: true,
+      });
+      if (result === "sent") store.addAiAction(c.id, { at: this.now(), label: "Retomou a conversa parada", kind: "info" });
     }
   }
 
@@ -1283,7 +1479,8 @@ export class Engine extends EventEmitter<EngineEvents> {
   }
 
   // ======================================================================== IA
-  private buildHistory(conversationId: string): AiMessage[] {
+  /** "keepFirst": mantém as mensagens da loja antes da primeira do cliente (a triagem precisa delas). */
+  private buildHistory(conversationId: string, keepFirst = false): AiMessage[] {
     const size = Math.max(6, Math.min(100, Math.round(this.s.ai.historyMessages || 40)));
     const msgs = this.deps.store
       .listMessages(conversationId, size * 2 + 20)
@@ -1322,7 +1519,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     // corta as mais antigas se o texto passar do limite (sempre mantém as mais recentes)
     let total = out.reduce((n, m) => n + messageText(m).length, 0);
     while (out.length > 4 && total > HISTORY_CHAR_BUDGET) total -= messageText(out.shift()!).length;
-    while (out.length && out[0]!.role === "assistant") out.shift();
+    while (!keepFirst && out.length && out[0]!.role === "assistant") out.shift();
     return out;
   }
 
@@ -1331,7 +1528,9 @@ export class Engine extends EventEmitter<EngineEvents> {
     readOnly: boolean,
     extraInstruction?: string,
     triage: string | null = null,
+    opts: { run?: Run; canSkip?: boolean } = {},
   ): Promise<{ reply: string | null; state: ToolRunState }> {
+    const canSkip = Boolean(opts.canSkip) && !readOnly;
     const store = this.deps.store;
     const s = this.s;
     const conv = store.getConversation(conversationId)!;
@@ -1349,17 +1548,20 @@ export class Engine extends EventEmitter<EngineEvents> {
       nicknames: listNicknames(store),
       reservations: this.reservationContext(conversationId),
       autoMessagesOff: this.autoMessagesOff(conversationId),
+      canSkipReply: canSkip,
     });
     const messages: AiMessage[] = [{ role: "system", content: system }, ...this.buildHistory(conversationId)];
     if (triage) messages.push({ role: "system", content: triageInstruction(triage) });
     if (extraInstruction) messages.push({ role: "system", content: extraInstruction });
-    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()));
+    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip);
     const state = newRunState();
     let inTok = 0;
     let outTok = 0;
     let reply: string | null = null;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      // alguém assumiu: não gasta mais nada nem executa mais nenhuma ação
+      if (opts.run && stopped(opts.run)) break;
       const last = round === MAX_TOOL_ROUNDS - 1;
       // última rodada: pede a resposta ao cliente em vez de mais buscas (senão a conversa ia para humano sem resposta)
       if (last) messages.push({ role: "system", content: "Pare de usar ferramentas e responda ao cliente agora, com o que você já encontrou." });
@@ -1372,6 +1574,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       }
       messages.push({ role: "assistant", content: res.content, tool_calls: res.toolCalls, ...(res.raw !== undefined ? { raw: res.raw } : {}) });
       for (const call of res.toolCalls) {
+        if (opts.run && stopped(opts.run)) break;
         let output: unknown;
         try {
           output = await runTool(call.function.name, call.function.arguments, {
@@ -1397,6 +1600,7 @@ export class Engine extends EventEmitter<EngineEvents> {
             askedMoreSince: (at) =>
               store.listMessages(conversationId, 60).some((m) => m.origin === "consumidor" && m.createdAt > at && asksForMore(m.transcript ?? m.text ?? "")),
             wantsStockNotice: () => this.customerWantsStockNotice(conversationId),
+            mustReply: () => this.mustReplyReason(conversationId),
             triageReason: triage,
             customerDroppedIt: () => customerDroppedIt(this.currentTurn(conversationId).current),
             askedStoreCredit: () => this.currentTurn(conversationId).current.some((t) => STORE_CREDIT_RE.test(t)),
@@ -1418,6 +1622,11 @@ export class Engine extends EventEmitter<EngineEvents> {
         }
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(output) });
       }
+      if (state.noReply) {
+        // fez algo que o cliente precisa saber: aí a resposta é obrigatória
+        if (state.sideEffect || state.handoffReason || state.reserveFailed || state.photos.length || state.sendLocation) state.noReply = null;
+        else break;
+      }
     }
 
     if (reply && !readOnly) this.rememberOffered(conversationId, reply, state);
@@ -1436,10 +1645,6 @@ export class Engine extends EventEmitter<EngineEvents> {
   }
 
   // ======================================================================== envio
-  private fmtTime(ts: number): string {
-    return new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  }
-
   private async withInFlight<T>(fn: () => Promise<T & { waMessageId: string | null }>): Promise<T & { waMessageId: string | null }> {
     this.inFlightCount++;
     try {
@@ -1455,16 +1660,30 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
   }
 
-  private async sendAiText(conversationId: string, text: string, opts: { countsAsAiReply: boolean }): Promise<ChatMessage> {
+  /**
+   * Envia um texto da IA. "allowed" é conferido logo antes do envio, depois de todas as esperas: se alguém
+   * assumiu (ou a conversa mudou), nada é gravado nem enviado e o resultado é null.
+   */
+  private async sendAiText(
+    conversationId: string,
+    text: string,
+    opts: { countsAsAiReply: boolean; allowed?: () => boolean },
+  ): Promise<ChatMessage | null> {
     const store = this.deps.store;
+    const allowed = opts.allowed ?? (() => !this.isHeld(conversationId));
+    // já está "digitando" desde que a IA começou; fora disso, mostra um instante antes de enviar
+    if (allowed() && !this.typing.has(conversationId)) {
+      const typingMs = Math.min(4000, 800 + text.length * 25);
+      await this.deps.wa.sendPresence(conversationId, "composing", typingMs);
+    }
+    await this.settleFromMe(conversationId);
+    if (!allowed()) {
+      if (!this.typing.has(conversationId)) void this.deps.wa.sendPresence(conversationId, "paused", 0).catch(() => undefined);
+      return null;
+    }
     const msg = store.insertMessage({ conversationId, origin: "ia", kind: "text", text, status: "pending", createdAt: this.stamp(conversationId) });
     this.emit("message", msg);
     try {
-      // já está "digitando" desde que a IA começou; fora disso, mostra um instante antes de enviar
-      if (!this.typing.has(conversationId)) {
-        const typingMs = Math.min(4000, 800 + text.length * 25);
-        await this.deps.wa.sendPresence(conversationId, "composing", typingMs);
-      }
       const r = await this.withInFlight(() => this.deps.wa.sendText(conversationId, text));
       const sent = store.updateMessage(msg.id, { waMessageId: r.waMessageId, status: "sent" });
       this.emit("message", sent);
@@ -1490,10 +1709,12 @@ export class Engine extends EventEmitter<EngineEvents> {
    * Envia a foto de um produto. Com "caption", a resposta da IA vai como legenda (conta como resposta);
    * sem legenda, só a foto. O nome do produto fica guardado para o histórico da IA.
    */
-  private async sendAiMedia(conversationId: string, url: string, productName: string, caption: string | null): Promise<void> {
+  private async sendAiMedia(conversationId: string, url: string, productName: string, caption: string | null, allowed: () => boolean): Promise<void> {
     const store = this.deps.store;
     // baixa a foto uma vez: o mesmo arquivo vai para o cliente e fica visível na conversa do app
     const img = await (this.deps.fetchImage ?? defaultFetchImage)(url).catch(() => null);
+    await this.settleFromMe(conversationId);
+    if (!allowed()) return;
     const mime = img?.mime ?? "image/jpeg";
     const msg = store.insertMessage({
       conversationId,
@@ -1689,10 +1910,8 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (content.data) store.saveMedia(msg.id, content.mediaMime ?? "application/octet-stream", content.data);
     this.emit("message", msg);
 
-    // humano respondendo: pausa a IA nesta conversa
-    this.cancelSchedule(conversationId);
-    store.markProcessed(store.listUnprocessed(conversationId).map((m) => m.id));
-    const pauseUntil = this.now() + this.s.attendance.pauseOnHumanMinutes * 60_000;
+    // humano respondendo: pausa a IA antes de enviar (e continua pausada mesmo se o envio falhar)
+    if (this.hold(conversationId)) this.emit("conversation", store.getConversation(conversationId)!);
     try {
       const r = await this.withInFlight(() => send(conversationId));
       const sent = store.updateMessage(msg.id, { waMessageId: r.waMessageId, status: "sent" });
@@ -1701,9 +1920,6 @@ export class Engine extends EventEmitter<EngineEvents> {
         lastMessageAt: this.now(),
         lastPreview: preview(sent),
         lastOrigin: "humano_app",
-        state: conv.state === "ignorado" ? "ignorado" : "humano",
-        aiPausedUntil: pauseUntil,
-        handoffReason: null,
         humanRepliesCount: conv.humanRepliesCount + 1,
         unread: 0,
       });
@@ -1726,19 +1942,24 @@ export class Engine extends EventEmitter<EngineEvents> {
 
   /**
    * Encaminha para a equipe (triagem). A IA não para: continua respondendo o que conseguir e analisa cada nova
-   * mensagem do cliente. Só pausa de verdade quando `pause` (ex.: limite diário de respostas).
+   * mensagem do cliente. Só para quando alguém da loja assume.
    */
-  handoff(conversationId: string, reason: string, notifyCustomer = false, opts: { pause?: boolean } = {}): void {
+  handoff(conversationId: string, reason: string, notifyCustomer = false): void {
     const store = this.deps.store;
     const conv = store.getConversation(conversationId);
     if (!conv) return;
     void notifyCustomer;
-    const pauseUntil = opts.pause ? this.now() + this.s.attendance.pauseOnHumanMinutes * 60_000 : null;
+    // alguém da loja já está no controle: só registra (mudar o estado soltaria a IA de novo)
+    if (conv.state === "humano") {
+      store.addAiAction(conversationId, { at: this.now(), label: `Assunto para a equipe: ${reason}`, kind: "handoff" });
+      this.emit("conversation", store.getConversation(conversationId)!);
+      return;
+    }
     // assunto novo não apaga da pendência um que só a equipe resolve ("pedido de desconto")
     const open = conv.state === "precisa_humano" ? conv.handoffReason : null;
     if (open && isTeamOnly(open) && !isTeamOnly(reason)) reason = open.includes(reason) ? open : `${open}; ${reason}`.slice(0, 240);
     const same = conv.state === "precisa_humano" && conv.handoffReason === reason;
-    const updated = store.updateConversation(conversationId, { state: "precisa_humano", handoffReason: reason, aiPausedUntil: pauseUntil });
+    const updated = store.updateConversation(conversationId, { state: "precisa_humano", handoffReason: reason, aiPausedUntil: null });
     if (conv.state !== "precisa_humano") store.setKv(`handoffAt:${conversationId}`, this.now());
     store.addAiAction(conversationId, { at: this.now(), label: `Passou para humano: ${reason}`, kind: "handoff" });
     if (same) {
@@ -1746,11 +1967,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       this.emit("conversation", store.getConversation(updated.id)!);
       return;
     }
-    this.addSystemEvent(
-      conversationId,
-      "handoff",
-      opts.pause ? `IA passou para humano · motivo: ${reason}` : `IA chamou a equipe · motivo: ${reason} · ela segue atendendo o que conseguir`,
-    );
+    this.addSystemEvent(conversationId, "handoff", `IA chamou a equipe · motivo: ${reason} · ela segue atendendo o que conseguir`);
     this.emit("conversation", store.getConversation(updated.id)!);
     if (this.s.app.notify !== "nenhuma") {
       this.emit("notify", {
@@ -1765,27 +1982,49 @@ export class Engine extends EventEmitter<EngineEvents> {
   /** A própria IA resolveu o assunto que tinha encaminhado: tira a conversa das pendências. */
   private resolveTriage(conversationId: string, summary: string): void {
     const store = this.deps.store;
+    if (this.isHeld(conversationId)) return;
     const conv = store.updateConversation(conversationId, { state: "ia", handoffReason: null, aiPausedUntil: null });
     store.addAiAction(conversationId, { at: this.now(), label: `Resolveu a pendência: ${summary}`, kind: "info" });
     this.addSystemEvent(conversationId, "handoff_resolved", `IA resolveu a pendência sozinha · ${summary}`);
     this.emit("conversation", conv);
   }
 
+  /** Assume a conversa: pelo botão, ou na primeira letra digitada (pode ser chamado a cada letra). */
   takeOver(conversationId: string, operator: string): Conversation {
     const store = this.deps.store;
-    const pauseUntil = this.now() + this.s.attendance.pauseOnHumanMinutes * 60_000;
-    this.cancelSchedule(conversationId);
-    store.markProcessed(store.listUnprocessed(conversationId).map((m) => m.id));
-    const conv = store.updateConversation(conversationId, { state: "humano", aiPausedUntil: pauseUntil, handoffReason: null });
-    this.addSystemEvent(conversationId, "takeover", `${operator || "Equipe"} assumiu a conversa · IA pausada até ${this.fmtTime(pauseUntil)}`);
-    this.emit("conversation", conv);
-    return conv;
+    if (!store.getConversation(conversationId)) throw new Error("Conversa não encontrada");
+    if (this.hold(conversationId)) {
+      this.addSystemEvent(conversationId, "takeover", `${operator || "Equipe"} assumiu a conversa · IA pausada até você devolver`);
+      this.emit("conversation", store.getConversation(conversationId)!);
+    }
+    return store.getConversation(conversationId)!;
   }
 
+  /**
+   * Devolve a conversa. Se a última palavra é da loja, a IA não manda nada. Se o cliente ficou sem resposta,
+   * ela lê a conversa inteira e decide se precisa responder.
+   */
   returnToAi(conversationId: string): Conversation {
-    const conv = this.deps.store.updateConversation(conversationId, { state: "ia", aiPausedUntil: null, handoffReason: null });
+    const store = this.deps.store;
+    const before = store.getConversation(conversationId);
+    if (!before) throw new Error("Conversa não encontrada");
+    this.bumpEpoch(conversationId);
+    const conv = store.updateConversation(conversationId, { state: "ia", aiPausedUntil: null, handoffReason: null });
     this.addSystemEvent(conversationId, "returned_to_ai", "Conversa devolvida para a IA");
     this.emit("conversation", conv);
+    // pendência marcada como resolvida não passa por aqui: a IA já tinha analisado essas mensagens
+    if (before.state === "humano") {
+      const msgs = store.listMessages(conversationId, 60).filter((m) => m.origin !== "sistema" && m.status !== "deleted");
+      const waiting: string[] = [];
+      for (let i = msgs.length - 1; i >= 0 && msgs[i]!.origin === "consumidor"; i--) {
+        if (this.now() - msgs[i]!.createdAt <= RETURN_REVIEW_MS) waiting.push(msgs[i]!.id);
+      }
+      if (waiting.length) {
+        this.returnedAt.set(conversationId, this.now());
+        store.markUnprocessed(waiting);
+        this.schedule(conversationId);
+      }
+    }
     return conv;
   }
 
@@ -1960,11 +2199,13 @@ export class Engine extends EventEmitter<EngineEvents> {
       const validade = new Date(r.expiresAt).toLocaleString("pt-BR", { weekday: "long", hour: "2-digit", minute: "2-digit" });
       const variant = r.variantLabel && r.variantLabel !== "Único" ? ` (${r.variantLabel})` : "";
       const prazo = this.s.reservation.showDeadline !== false ? ` até ${validade}` : "";
-      await this.sendAiText(
-        r.conversationId,
+      await this.notifyReservation(
+        r,
+        "a loja aprovou a reserva que o cliente pediu; confirmar para ele",
+        "avisar o cliente que a reserva foi aprovada",
+        "reservation_created",
         `Separado! ✅ ${r.quantity > 1 ? `${r.quantity} unidades de ` : ""}*${prettyName(r.productDescription)}*${variant} fica reservado em nome de ${r.customerName}${prazo}.`,
-        { countsAsAiReply: false },
-      ).catch(() => undefined);
+      );
     }
     return r;
   }
@@ -1977,18 +2218,34 @@ export class Engine extends EventEmitter<EngineEvents> {
     return r;
   }
 
+  /** Avisa o cliente sobre a reserva, com triagem. Se não der para avisar, a equipe fica sabendo. */
+  private async notifyReservation(r: Reservation, purpose: string, teamReason: string, event: SystemEventType, text: string): Promise<boolean> {
+    let result: AutoSend;
+    try {
+      result = await this.sendAutomatic(r.conversationId, purpose, text);
+    } catch (e) {
+      this.log("warn", "não foi possível avisar o cliente sobre a reserva", e);
+      result = "unavailable";
+    }
+    if (result === "held") this.addSystemEvent(r.conversationId, event, `A IA não avisou o cliente porque alguém da loja assumiu a conversa · falta ${teamReason}`);
+    else if (result === "unavailable") this.handoff(r.conversationId, teamReason);
+    return result === "sent";
+  }
+
   /**
    * A loja não manteve a reserva (recusou, cancelou ou excluiu o rascunho no sistema): o cliente fica sabendo
    * na hora, em vez de esperar por uma confirmação que não vem.
    */
-  private async tellCustomerReservationDropped(r: Reservation): Promise<void> {
+  private async tellCustomerReservationDropped(r: Reservation): Promise<boolean> {
     const variant = r.variantLabel && r.variantLabel !== "Único" ? ` (${r.variantLabel})` : "";
     const item = `${r.quantity > 1 ? `${r.quantity}× ` : ""}*${prettyName(r.productDescription)}*${variant}`;
-    await this.sendAiText(
-      r.conversationId,
+    return this.notifyReservation(
+      r,
+      "a loja não manteve a reserva do cliente, e ele precisa saber",
+      "avisar o cliente que a reserva não foi mantida",
+      "reservation_expired",
       `Sobre a sua reserva: a loja não conseguiu manter ${item} separado no seu nome. Se quiser, te mostro outra opção ou vejo o que dá para fazer. 🙂`,
-      { countsAsAiReply: false },
-    ).catch((e) => this.log("warn", "não foi possível avisar o cliente da reserva recusada", e));
+    );
   }
 
   /** Lojista cancelou a reserva pelo app, ou o cliente desistiu na conversa (by = "cliente"). */
@@ -2049,8 +2306,8 @@ export class Engine extends EventEmitter<EngineEvents> {
     } else if (state === "cancelled" || state === "not_found") {
       const removed = store.updateReservation(r.id, { status: "removed" });
       this.emit("reservation", removed);
-      this.addSystemEvent(r.conversationId, "reservation_expired", `Rascunho da reserva ${state === "not_found" ? "excluído" : "cancelado"} no sistema · cliente avisado`);
-      await this.tellCustomerReservationDropped(removed);
+      this.addSystemEvent(r.conversationId, "reservation_expired", `Rascunho da reserva ${state === "not_found" ? "excluído" : "cancelado"} no sistema`);
+      if (await this.tellCustomerReservationDropped(removed)) this.addSystemEvent(r.conversationId, "reservation_expired", "Cliente avisado sobre a reserva");
     }
     return state;
   }
@@ -2095,6 +2352,8 @@ export class Engine extends EventEmitter<EngineEvents> {
         : `Oi, ${first}! Aqui é ${store}. Alguém pediu informações da sua conta por outro número. Não há valores em aberto. Se não foi você, pode ignorar esta mensagem.`;
     const jid = registeredToJid(c.phone);
     if (!jid) return false;
+    await this.settleFromMe(jid);
+    if (this.isHeld(jid)) return false; // alguém da loja está nessa conversa
     await this.withInFlight(() => this.deps.wa.sendText(jid, body));
     return true;
   }

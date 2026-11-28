@@ -943,7 +943,6 @@ void app.whenReady().then(async () => {
   await wa().start().catch((e) => console.error("[whatsapp] falha ao iniciar", e));
   monitor.start();
   // pausas expiradas e retomada periódica
-  setInterval(() => engine.sweepExpiredPauses(), 60_000);
   // reservas vencidas: cancela o rascunho no ERP se a venda não foi finalizada
   const sweepReservations = () => void engine.sweepExpiredReservations().catch((e) => log("app", "warn", "falha ao verificar reservas vencidas", e));
   setTimeout(sweepReservations, 30_000);

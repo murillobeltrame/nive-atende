@@ -212,7 +212,6 @@ export interface AppSettings {
     outOfHoursMessage: string;
     replyDelayMinSec: number;
     replyDelayMaxSec: number;
-    pauseOnHumanMinutes: number;
     ignoredNumbers: string[];
     catchUpWindowMinutes: number;
     /** Antes de responder, confere se a conversa é assunto da loja (conversa pessoal fica para o humano). */

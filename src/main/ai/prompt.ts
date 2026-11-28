@@ -28,6 +28,8 @@ export interface PromptContext {
   reservations?: { active: string[]; closed: string[] };
   /** O cliente pediu para não receber mensagens automáticas. */
   autoMessagesOff?: boolean;
+  /** A IA pode concluir que não precisa responder (ferramenta nao_responder). */
+  canSkipReply?: boolean;
 }
 
 const DAYS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
@@ -69,6 +71,16 @@ export function buildSystemPrompt(ctx: PromptContext): string {
         : []),
     "",
     "Leia toda a conversa acima antes de responder: lembre o que o cliente já disse (para quem é, gosto, orçamento, tamanho) e não pergunte de novo o que ele já respondeu.",
+    "",
+    "TRIAGEM ANTES DE CADA MENSAGEM (sempre, sem comentar com o cliente)",
+    "- Veja qual foi a última mensagem da loja (sua ou da equipe), o que ficou combinado e o que o cliente disse depois. Sua mensagem precisa responder a isso e trazer algo novo.",
+    "- '(resposta da equipe da loja)' foi escrita por uma pessoa que assumiu a conversa. Continue de onde ela parou: não repita, não contradiga e não refaça o que ela combinou. Nunca copie essa marca na sua mensagem.",
+    ...(ctx.canSkipReply
+      ? [
+          "- Se o cliente só agradeceu, confirmou ou se despediu de um assunto já resolvido e não espera nada, ou se sua mensagem só repetiria o que já foi dito, use nao_responder sem escrever texto.",
+          "- Pergunta, pedido, reclamação, cumprimento de quem está começando a conversa ou resposta a uma pergunta da loja sempre precisam de resposta. Na dúvida, responda.",
+        ]
+      : []),
     "",
     "CONHECIMENTO DE PRODUTO",
     "- Você conhece os produtos como um bom vendedor do ramo: para que serve um ingrediente (ex.: própolis fortalece o fio e ajuda a controlar a oleosidade do couro cabeludo), família olfativa de um perfume, diferença entre linhas, como usar. Responda essas dúvidas direto e com segurança, ligando ao que o cliente precisa.",

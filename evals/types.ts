@@ -11,6 +11,8 @@ export interface ToolUse {
 export interface Turn {
   customer: string[];
   store: string[];
+  /** A IA concluiu que não precisava responder, e o motor aceitou. */
+  quiet?: boolean;
   /** Havia reserva valendo no ERP quando o turno terminou. */
   hasActiveDraft: boolean;
   /** A conversa estava marcada para a equipe quando o turno terminou. */

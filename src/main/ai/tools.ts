@@ -209,6 +209,18 @@ export const TOOL_DEFS: Record<string, AiToolDef> = {
     description: "Lista as formas de pagamento aceitas pela loja, direto do sistema. Use sempre que o cliente perguntar como pode pagar (pix, cartão, dinheiro…).",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
+  nao_responder: {
+    name: "nao_responder",
+    description:
+      "Encerra esta vez sem mandar nada ao cliente. Use só quando, lendo toda a conversa, ele não fez pergunta nem pedido e não espera resposta " +
+      "(ex.: 'ok', 'obrigado' ou 'combinado' depois que você ou a equipe já resolveu), ou quando sua mensagem só repetiria o que já foi dito. Na dúvida, responda.",
+    parameters: {
+      type: "object",
+      properties: { motivo: { type: "string", description: "Por que não precisa responder, curto, ex.: 'cliente só agradeceu'" } },
+      required: ["motivo"],
+      additionalProperties: false,
+    },
+  },
   transferir_para_humano: {
     name: "transferir_para_humano",
     description:
@@ -233,6 +245,7 @@ const ACTIVITY: Record<string, string> = {
   identificar_cliente: "Conferindo o cadastro do cliente…",
   confirmar_data_nascimento: "Conferindo o cadastro do cliente…",
   consultar_contas: "Consultando as contas do cliente…",
+  nao_responder: "Conferindo se precisa responder…",
   transferir_para_humano: "Chamando alguém da loja…",
   resolvido_sem_equipe: "Resolvendo a pendência…",
   ver_formas_pagamento: "Conferindo as formas de pagamento…",
@@ -243,7 +256,7 @@ const ACTIVITY: Record<string, string> = {
   avisar_quando_chegar: "Registrando o aviso de chegada…",
 };
 
-export function toolsFor(settings: AppSettings, readOnly = false, triage = false, hasLocation = false): AiToolDef[] {
+export function toolsFor(settings: AppSettings, readOnly = false, triage = false, hasLocation = false, canSkip = false): AiToolDef[] {
   const names = ["buscar_produto", "ver_promocoes", "ver_catalogo", "calcular_total"];
   if (!readOnly) names.push("mostrar_foto_produto", "reservar_produto", "cancelar_reserva", "mensagens_automaticas");
   if (settings.accounts.enabled) {
@@ -255,6 +268,7 @@ export function toolsFor(settings: AppSettings, readOnly = false, triage = false
   if (!readOnly) names.push("anotar_preferencia", "aprender_apelido", "transferir_para_humano");
   if (!readOnly && triage) names.push("resolvido_sem_equipe");
   if (!readOnly && hasLocation) names.push("enviar_localizacao");
+  if (!readOnly && canSkip) names.push("nao_responder");
   return names.map((n) => TOOL_DEFS[n]!);
 }
 
@@ -284,6 +298,8 @@ export interface ToolContext {
   askedMoreSince?: (at: number) => boolean;
   /** O cliente pediu ou aceitou ser avisado quando o produto chegar. */
   wantsStockNotice?: () => boolean;
+  /** Por que o cliente não pode ficar sem resposta agora (null = pode). Ausente: sempre responde. */
+  mustReply?: () => string | null;
   /** Motivo pelo qual a conversa já está com a equipe. */
   triageReason?: string | null;
   /** O cliente abriu mão do assunto que está com a equipe. */
@@ -335,6 +351,8 @@ export interface ToolRunState {
   reserved?: boolean;
   /** A IA resolveu sozinha o assunto que estava com a equipe (resumo). */
   triageResolved?: string | null;
+  /** A IA concluiu que não precisa responder (motivo). */
+  noReply?: string | null;
   /** Enviar o pino da localização da loja depois da resposta. */
   sendLocation?: boolean;
 }
@@ -903,6 +921,13 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       }
       state.triageResolved = resumo;
       return { resultado: "PENDENCIA_ENCERRADA", instrucao: "Continue a conversa normalmente, sem comentar isso com o cliente." };
+    }
+
+    case "nao_responder": {
+      const why = ctx.mustReply ? ctx.mustReply() : "o cliente espera uma resposta";
+      if (why) return { resultado: "PRECISA_RESPONDER", instrucao: `Não dá para ficar sem responder: ${why}. Responda ao cliente.` };
+      state.noReply = guardText(str(args.motivo)).safeText.replace(/\s+/g, " ").trim().slice(0, 100) || "o cliente não espera resposta";
+      return { resultado: "SEM_RESPOSTA", instrucao: "Nada será enviado. Se você fez alguma ação nesta vez, responda ao cliente sobre ela." };
     }
 
     case "enviar_localizacao": {

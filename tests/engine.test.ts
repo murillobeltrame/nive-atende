@@ -254,7 +254,7 @@ describe("marcação IA × humano", () => {
     expect(msgs.find((m) => m.waMessageId === "PHONE1")?.origin).toBe("humano_celular");
     const conv = t.store.getConversation(JID)!;
     expect(conv.state).toBe("humano");
-    expect(conv.aiPausedUntil).toBeGreaterThan(t.clock.now());
+    expect(conv.aiPausedUntil).toBeNull(); // sem prazo: só volta quando alguém devolver
     // cliente responde: IA não entra
     await t.engine.handleInbound(inbound(PHONE, "obrigado"));
     await t.clock.advance(2000);

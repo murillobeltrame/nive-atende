@@ -23,7 +23,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
       "Oi! No momento estamos fora do horário de atendimento. Assim que abrirmos, respondemos sua mensagem.",
     replyDelayMinSec: 5,
     replyDelayMaxSec: 10,
-    pauseOnHumanMinutes: 120,
     ignoredNumbers: [],
     catchUpWindowMinutes: 120,
     onlyStoreTopics: true,

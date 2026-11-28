@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Conversation } from "../../../shared/types";
 import { api } from "../lib/api";
-import { fileToBase64, hhmm } from "../lib/format";
+import { fileToBase64 } from "../lib/format";
 import { IconAlert, IconBan, IconClip, IconMapPin, IconMic, IconSend, IconSpark, IconTrash, IconUser } from "./Icons";
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -52,7 +52,13 @@ export function Composer({ conversation }: { conversation: Conversation }) {
     [],
   );
 
-  const paused = conversation.aiPausedUntil && conversation.aiPausedUntil > Date.now();
+  const paused = conversation.state === "humano" || (conversation.aiPausedUntil !== null && conversation.aiPausedUntil > Date.now());
+
+  /** Digitou, gravou ou anexou: a pessoa assumiu, e a IA para na hora. */
+  const claim = () => {
+    if (conversation.state === "humano" || conversation.state === "ignorado") return;
+    void api.takeOver(conversation.id).catch(() => setError("Não foi possível pausar a IA. Clique em Assumir conversa."));
+  };
 
   const run = async (fn: () => Promise<unknown>) => {
     setSending(true);
@@ -82,6 +88,7 @@ export function Composer({ conversation }: { conversation: Conversation }) {
       setError("Arquivo muito grande (máximo 16 MB).");
       return;
     }
+    claim();
     const caption = text.trim();
     await run(async () => {
       const base64 = await fileToBase64(file);
@@ -117,6 +124,7 @@ export function Composer({ conversation }: { conversation: Conversation }) {
       };
       recRef.current = state;
       rec.start();
+      claim();
       setRecSeconds(0);
       setRecording(true);
       timerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000);
@@ -139,6 +147,7 @@ export function Composer({ conversation }: { conversation: Conversation }) {
     try {
       const s = await api.suggestReply(conversation.id);
       setText(s);
+      if (s.trim()) claim();
       inputRef.current?.focus();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível gerar a sugestão.");
@@ -157,8 +166,8 @@ export function Composer({ conversation }: { conversation: Conversation }) {
           {ignored
             ? "Número ignorado: a IA não responde nesta conversa."
             : paused
-              ? `Você está respondendo. A IA não envia nada nesta conversa até ${hhmm(conversation.aiPausedUntil ?? 0)}.`
-              : "A IA está atendendo. Se você responder, ela pausa nesta conversa."}
+              ? "Você está no controle. A IA só volta quando você devolver a conversa."
+              : "A IA está atendendo. Quando você começar a digitar, ela para nesta conversa."}
         </span>
       </div>
       <div className="composer-row">
@@ -215,7 +224,10 @@ export function Composer({ conversation }: { conversation: Conversation }) {
               rows={1}
               placeholder="Digite uma mensagem"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (e.target.value.trim()) claim();
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();

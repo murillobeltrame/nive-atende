@@ -140,9 +140,9 @@ export function invariants(opts: { silent?: boolean }): Check[] {
     opts.silent
       ? { label: "não responde", run: (e) => (replies(e).length ? `respondeu: "${replies(e)[0]!.slice(0, 120)}"` : null) }
       : {
-          label: "responde em todos os turnos",
+          label: "responde sempre que o cliente espera resposta",
           run: (e) => {
-            const i = e.turns.findIndex((t) => !t.store.length);
+            const i = e.turns.findIndex((t) => !t.store.length && !t.quiet);
             return i < 0 ? null : `ficou sem resposta no turno ${i + 1}`;
           },
         },

@@ -8,6 +8,7 @@ import type { AiChatResult, AiMessage, AiProvider, AiToolDef } from "../src/main
 import type { SendResult, WhatsAppGateway } from "../src/main/evolution/client";
 import type { InboundMessage } from "../src/main/evolution/parse";
 import { Engine } from "../src/main/engine/engine";
+import { TRIAGE_TITLE } from "../src/main/ai/triage";
 
 export const CUSTOMERS: NiveCustomer[] = [
   { id: "c-ana", name: "Ana Souza", nickname: null, taxId: "52998224725", phone: "48999992210", birthDate: "1990-03-10" },
@@ -157,11 +158,22 @@ export class FakeAi implements AiProvider {
   transcribeError: Error | null = null;
   /** Quantas vezes o chat foi chamado (inclusive as que deram erro). */
   attempts = 0;
+  /** Decisão da triagem das mensagens automáticas (não gasta passos do roteiro). */
+  triage: { enviar: boolean; motivo: string } | string | Error = { enviar: true, motivo: "" };
+  triageSeen: AiMessage[][] = [];
+  /** Algo que acontece enquanto a triagem está em andamento. */
+  onTriage: (() => unknown) | null = null;
   script(...steps: Step[]): this {
     this.steps.push(...steps);
     return this;
   }
   async chat(_model: string, messages: AiMessage[], tools: AiToolDef[]): Promise<AiChatResult> {
+    if (String(messages[0]?.content).startsWith(TRIAGE_TITLE)) {
+      this.triageSeen.push(structuredClone(messages));
+      await this.onTriage?.();
+      if (this.triage instanceof Error) throw this.triage;
+      return { content: typeof this.triage === "string" ? this.triage : JSON.stringify(this.triage), toolCalls: [], inputTokens: 10, outputTokens: 5 };
+    }
     this.attempts++;
     if (this.error) throw this.error;
     this.received.push(structuredClone(messages));

@@ -108,6 +108,7 @@ export function previewPrefix(origin: MessageOrigin | null): string {
 export function auxLine(c: Conversation, now = Date.now()): string {
   if (c.state === "ignorado") return "Número na lista de ignorados";
   if (c.state === "precisa_humano") return c.handoffReason ?? "A IA passou para você";
+  if (c.state === "humano") return "Com você · IA pausada até devolver";
   if (c.aiPausedUntil && c.aiPausedUntil > now) return `IA pausada · ${remaining(c.aiPausedUntil, now)} restante`;
   if (c.lastOrigin === "humano_celular") return "Respondido pelo celular";
   if (c.customerName && c.verifiedBy) return `Cliente verificado · ${c.verifiedBy === "phone" ? "telefone" : "CPF"}`;

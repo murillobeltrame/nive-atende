@@ -1,6 +1,6 @@
 // Conduz uma conversa de teste com o motor de verdade e decide o resultado.
 import type { AiMessage, AiProvider } from "../src/main/ai/openai";
-import { Engine } from "../src/main/engine/engine";
+import { Engine, NO_REPLY_LABEL } from "../src/main/engine/engine";
 import { Store } from "../src/main/store/db";
 import type { AppSettings, DeepPartial } from "../src/shared/types";
 import { type Budget, MeteredAi } from "./budget";
@@ -51,7 +51,7 @@ async function nextCustomerMessage(ai: AiProvider, model: string, persona: Perso
   for (const t of turns) {
     // as próprias falas voltam em JSON, para a IA manter o formato
     messages.push({ role: "assistant", content: JSON.stringify({ mensagem: t.customer.join("\n"), fim: false }) });
-    messages.push({ role: "user", content: t.store.join("\n") || "(a loja ainda não respondeu)" });
+    messages.push({ role: "user", content: t.store.join("\n") || (t.quiet ? "(a loja leu; não havia nada a responder)" : "(a loja ainda não respondeu)") });
   }
   const j = parseJsonObject((await ai.chat(model, messages, [])).content);
   if (!j) return { kind: "invalid" };
@@ -158,6 +158,7 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
   let seq = 0;
   const playTurn = async (texts: string[]) => {
     const before = wa.sent.length;
+    const startedAt = now;
     for (const text of texts) {
       now += 3_000;
       await engine.handleInbound({
@@ -182,6 +183,7 @@ export async function runScenario(scenario: Scenario, run: number, deps: RunDeps
     evidence.turns.push({
       customer: texts,
       store: wa.sent.slice(before),
+      quiet: Boolean(store.getConversation(jid)?.lastAiActions.some((a) => a.at > startedAt && a.label.startsWith(NO_REPLY_LABEL))),
       hasActiveDraft: nive.drafts.some((d) => !d.cancelled),
       teamPending: store.getConversation(jid)?.state === "precisa_humano",
     });

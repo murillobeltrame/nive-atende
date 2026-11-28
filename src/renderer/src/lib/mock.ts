@@ -123,7 +123,6 @@ export function createMockApi(): NiveAtendeApi {
       outOfHoursMessage: "Oi! Estamos fora do horário agora. Respondemos assim que a loja abrir.",
       replyDelayMinSec: 5,
       replyDelayMaxSec: 10,
-      pauseOnHumanMinutes: 120,
       ignoredNumbers: ["5548999990001"],
       catchUpWindowMinutes: 120,
       onlyStoreTopics: true,
@@ -284,7 +283,7 @@ export function createMockApi(): NiveAtendeApi {
     msg({ conversationId: B, origin: "consumidor", createdAt: now - 12.5 * min, text: "quero! mas faz um descontinho?" }),
     msg({ conversationId: B, origin: "ia", createdAt: now - 12 * min, text: "Já separei a bolsa pra você! Sobre o desconto, vou chamar alguém da loja pra te responder, só um instante." }),
     msg({ conversationId: B, origin: "sistema", kind: "event", eventType: "handoff", createdAt: now - 12 * min, text: "IA passou para humano · motivo: pedido de desconto" }),
-    msg({ conversationId: B, origin: "sistema", kind: "event", eventType: "takeover", createdAt: now - 3 * min, text: "Murillo assumiu a conversa · IA pausada por 2 h" }),
+    msg({ conversationId: B, origin: "sistema", kind: "event", eventType: "takeover", createdAt: now - 3 * min, text: "Murillo assumiu a conversa · IA pausada até você devolver" }),
     msg({ conversationId: B, origin: "humano_app", author: "Murillo", createdAt: now - 2 * min, text: "Oi Bruna, aqui é o Murillo! Consigo fazer R$ 149,90 no Pix, pode ser?" }),
     msg({ conversationId: B, origin: "consumidor", createdAt: now - 1 * min, kind: "sticker", hasMedia: true, mediaMime: "image/webp" }),
 
@@ -305,7 +304,7 @@ export function createMockApi(): NiveAtendeApi {
 
     msg({ conversationId: J, origin: "consumidor", createdAt: now - 90 * min, text: "Meu pedido já chegou?" }),
     msg({ conversationId: J, origin: "humano_celular", createdAt: now - 83 * min, text: "Pode vir buscar a partir das 14h!" }),
-    msg({ conversationId: J, origin: "sistema", kind: "event", eventType: "paused_by_phone", createdAt: now - 83 * min, text: "Resposta pelo celular · IA pausada nesta conversa" }),
+    msg({ conversationId: J, origin: "sistema", kind: "event", eventType: "paused_by_phone", createdAt: now - 83 * min, text: "Respondido pelo celular · IA pausada até você devolver a conversa" }),
 
     msg({ conversationId: D, origin: "consumidor", createdAt: now - 26 * 60 * min, kind: "document", hasMedia: true, mediaMime: "application/pdf", fileName: "boleto-outubro.pdf", text: "Segue o boleto do pedido de outubro" }),
   ];
@@ -501,7 +500,7 @@ export function createMockApi(): NiveAtendeApi {
     messages.push(m);
     ev.message.emit({ ...m });
     c.state = "humano";
-    c.aiPausedUntil = Date.now() + settings.attendance.pauseOnHumanMinutes * min;
+    c.aiPausedUntil = null;
     c.humanRepliesCount++;
     touch(c, m);
     await delay(400);
@@ -739,9 +738,10 @@ export function createMockApi(): NiveAtendeApi {
     },
     async takeOver(conversationId) {
       const c = findConv(conversationId);
+      if (c.state === "humano" || c.state === "ignorado") return { ...c };
       c.state = "humano";
-      c.aiPausedUntil = Date.now() + settings.attendance.pauseOnHumanMinutes * min;
-      const m = msg({ conversationId, origin: "sistema", kind: "event", eventType: "takeover", createdAt: Date.now(), text: `${settings.app.operatorName} assumiu a conversa · IA pausada por ${Math.round(settings.attendance.pauseOnHumanMinutes / 60)} h` });
+      c.aiPausedUntil = null;
+      const m = msg({ conversationId, origin: "sistema", kind: "event", eventType: "takeover", createdAt: Date.now(), text: `${settings.app.operatorName} assumiu a conversa · IA pausada até você devolver` });
       messages.push(m);
       ev.message.emit({ ...m });
       ev.conversation.emit({ ...c });

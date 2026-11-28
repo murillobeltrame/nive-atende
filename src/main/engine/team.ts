@@ -122,6 +122,24 @@ export function asksForMore(text: string): boolean {
   return /\bmais (um|uma|dois|duas|tres|quatro|cinco|\d+)\b|\boutr[ao]s?\b|\b(adicion|acrescent|aument)\w*|\b(um|uma|dois|duas|tres|\d+) a mais\b/.test(plain(text));
 }
 
+const EXPECTS_REPLY_RE =
+  /\?|\d|\b(oi|ola|opa|quanto|qual|quais|onde|quando|como|cade|tem|voces|vcs|aceita\w*|entreg\w*|preco|valor|quero|queria|preciso|precisava|gostaria|posso|pode (me|ver|mandar|separar|reservar|cancelar)|me (ve|manda|mande|passa|passe|diz|diga|fala|fale|avisa|avise|ajuda|ajude)|manda|separ\w*|reserv\w*|cancel\w*|desist\w*|troc\w*|devol\w*|defeito|reclam\w*|errad\w*|problema|demora\w*|ainda|atras\w*|ningue[m]|paguei|pagamento|pix|comprovante|crediario|fiado)\b/;
+/** Encerramentos com palavras que, sozinhas, seriam um pedido. */
+const CLOSING_PHRASES_RE = /\b(nao (quero|preciso|precisa)( de)? mais nada|nao tem (problema|de que)|sem problemas?|qualquer coisa (eu )?(chamo|aviso))\b/g;
+const DECLINES_RE = /^\W*(nao|n|obrigad[oa]|brigad[oa]|obg|valeu|vlw|agradeco|so isso|era isso|por enquanto|vou pensar)\b/;
+
+/**
+ * Por que o cliente não pode ficar sem resposta (null = a IA pode concluir que não precisa responder).
+ * A IA decide, mas pergunta, pedido, começo de conversa e resposta a uma pergunta da loja nunca ficam no vácuo.
+ */
+export function mustReply(current: string[], lastStore: string | null): string | null {
+  if (lastStore === null) return "é o começo da conversa";
+  const now = current.map((t) => plain(t).replace(CLOSING_PHRASES_RE, " "));
+  if (now.some((t) => EXPECTS_REPLY_RE.test(t))) return "o cliente perguntou, pediu ou informou alguma coisa";
+  if (splitSentences(lastStore).some(isQuestion) && !current.some((t) => DECLINES_RE.test(plain(t)))) return "o cliente respondeu a uma pergunta da loja";
+  return null;
+}
+
 const RELATIVE =
   "(?:espos[ao]|marido|mulher|companheir[ao]|mae|pai|filh[ao]|irma|irmao|sogr[ao]|cunhad[ao]|namorad[ao]|noiv[ao]|avo|ti[ao]|prim[ao]|sobrinh[ao]|net[ao]|amig[ao]|vizinh[ao]|patrao|patroa|chefe|colega)";
 const ACCOUNT = "(?:cpf|contas?|dividas?|debitos?|saldo|parcelas?|cadastro|nascimento|crediario|carne|compras?)";

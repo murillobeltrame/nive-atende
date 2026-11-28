@@ -995,17 +995,16 @@ function AttendanceSection({ settings, onSettings }: Pick<Props, "settings" | "o
       <div className="card">
         <h2 className="card-title">Ritmo e pausas</h2>
         <div className="stack">
-          <div className="grid-3">
+          <div className="grid-2">
             <Num label="Espera mínima antes de responder (s)" value={d.replyDelayMinSec} onChange={(v) => setD({ ...d, replyDelayMinSec: v })} />
             <Num label="Espera máxima (s)" value={d.replyDelayMaxSec} onChange={(v) => setD({ ...d, replyDelayMaxSec: v })} />
-            <Num
-              label="Pausar a IA quando você responder (min)"
-              value={d.pauseOnHumanMinutes}
-              onChange={(v) => setD({ ...d, pauseOnHumanMinutes: v })}
-            />
           </div>
           <small style={{ color: "var(--muted)" }}>
             A espera deixa a conversa mais natural e junta mensagens que o cliente manda em sequência.
+          </small>
+          <small style={{ color: "var(--muted)" }}>
+            Quando você começa a digitar ou a gravar um áudio aqui ou no Nive ERP, a IA para nessa conversa. Pelo celular, ela para quando a mensagem é enviada. Ela só volta quando você
+            clica em "Devolver para a IA" ou "Responder com a IA".
           </small>
           <Num
             label="Responder mensagens recebidas com o programa fechado até (min)"
