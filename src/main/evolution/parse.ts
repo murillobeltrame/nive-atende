@@ -1,5 +1,5 @@
 // Converte os eventos de webhook da Evolution em eventos simples para o motor.
-import type { MessageKind } from "../../shared/types";
+import type { MessageKind, QuotedMessage } from "../../shared/types";
 import { isGroupJid, isLidJid, jidToPhone } from "../engine/phone";
 
 type Json = Record<string, unknown>;
@@ -20,6 +20,10 @@ export interface InboundMessage {
   durationSec: number | null;
   /** Coordenadas, quando é uma localização. */
   geo?: { lat: number; lng: number } | null;
+  /** Mensagem citada. `fromMe` é descoberto no motor, pela mensagem guardada. */
+  quoted?: Omit<QuotedMessage, "fromMe"> | null;
+  /** Reação: em qual mensagem (texto vazio = tirou a reação). */
+  reactionTo?: string | null;
   /** Mídia já embutida no webhook (quando "base64" está ligado na Evolution). */
   base64: string | null;
   timestamp: number;
@@ -83,6 +87,8 @@ function unwrap(message: Json): Json {
       asObj(m.ephemeralMessage).message ??
       asObj(m.viewOnceMessage).message ??
       asObj(m.viewOnceMessageV2).message ??
+      asObj(m.viewOnceMessageV2Extension).message ??
+      asObj(m.lottieStickerMessage).message ??
       asObj(m.documentWithCaptionMessage).message;
     if (!inner) break;
     m = asObj(inner);
@@ -90,8 +96,27 @@ function unwrap(message: Json): Json {
   return m;
 }
 
+/** Mensagem citada (vem no contextInfo de qualquer tipo de mensagem). */
+function parseQuoted(message: Json): Omit<QuotedMessage, "fromMe"> | null {
+  for (const v of Object.values(message)) {
+    const ctx = asObj(asObj(v).contextInfo);
+    if (!ctx.stanzaId || !ctx.quotedMessage) continue;
+    const id = String(ctx.stanzaId);
+    const inner = parseMessage({ key: { remoteJid: "x@s.whatsapp.net", id }, message: ctx.quotedMessage }, true);
+    return { waMessageId: id, kind: inner?.kind ?? "unknown", text: inner?.text ? inner.text.slice(0, 300) : null };
+  }
+  return null;
+}
+
+/** Nome e telefone de um contato compartilhado. */
+function contactText(c: Json): string {
+  const waid = /waid=(\d{8,15})/.exec(String(c.vcard ?? ""))?.[1];
+  const name = c.displayName ? String(c.displayName) : "Contato";
+  return waid ? `${name} · +${waid}` : name;
+}
+
 /** Lê uma mensagem no formato do WhatsApp (o mesmo do Baileys e dos webhooks da Evolution). */
-export function parseMessage(data: Json): InboundMessage | null {
+export function parseMessage(data: Json, nested = false): InboundMessage | null {
   const key = asObj(data.key);
   const remoteJid = String(key.remoteJid ?? "");
   const waMessageId = String(key.id ?? "");
@@ -113,6 +138,7 @@ export function parseMessage(data: Json): InboundMessage | null {
   let geo: { lat: number; lng: number } | null = null;
   let durationSec: number | null = null;
   let ignorable = false;
+  let reactionTo: string | null = null;
 
   if (typeof message.conversation === "string") {
     kind = "text";
@@ -130,8 +156,8 @@ export function parseMessage(data: Json): InboundMessage | null {
     kind = "image";
     mimetype = String(im.mimetype ?? "image/jpeg");
     text = im.caption ? String(im.caption) : null;
-  } else if (message.videoMessage) {
-    const v = asObj(message.videoMessage);
+  } else if (message.videoMessage || message.ptvMessage) {
+    const v = asObj(message.videoMessage ?? message.ptvMessage);
     kind = "video";
     mimetype = String(v.mimetype ?? "video/mp4");
     text = v.caption ? String(v.caption) : null;
@@ -153,12 +179,14 @@ export function parseMessage(data: Json): InboundMessage | null {
     if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) geo = { lat, lng };
   } else if (message.contactMessage || message.contactsArrayMessage) {
     kind = "contact";
-    const c = asObj(message.contactMessage);
-    text = c.displayName ? String(c.displayName) : "Contato";
+    const many = asObj(message.contactsArrayMessage).contacts;
+    text = Array.isArray(many) && many.length ? many.slice(0, 10).map((c) => contactText(asObj(c))).join("\n") : contactText(asObj(message.contactMessage));
   } else if (message.reactionMessage) {
     kind = "reaction";
     text = String(asObj(message.reactionMessage).text ?? "");
     ignorable = !text;
+    const target = asObj(asObj(message.reactionMessage).key).id;
+    reactionTo = target ? String(target) : null;
   } else if (message.protocolMessage || message.senderKeyDistributionMessage || messageType === "protocolMessage") {
     ignorable = true;
   } else if (messageType === "conversation" && typeof data.body === "string") {
@@ -188,6 +216,8 @@ export function parseMessage(data: Json): InboundMessage | null {
     fileName,
     durationSec,
     geo,
+    quoted: nested ? null : parseQuoted(message),
+    reactionTo,
     base64,
     timestamp,
     ignorable: ignorable || isGroupJid(remoteJid) || remoteJid === "status@broadcast",

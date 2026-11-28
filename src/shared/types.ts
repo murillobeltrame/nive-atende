@@ -45,6 +45,25 @@ export interface ChatMessage {
   eventType: SystemEventType | null;
   /** Coordenadas de uma mensagem de localização (para o mapinha). */
   geo?: { lat: number; lng: number } | null;
+  /** Mensagem citada (o cliente ou a loja respondeu em cima dela). */
+  quoted?: QuotedMessage | null;
+  /** Reações: a do cliente e a da loja. */
+  reactions?: MessageReactions | null;
+  /** Confirmação do WhatsApp para mensagem enviada pela loja. */
+  ack?: "delivered" | "read" | null;
+}
+
+export interface QuotedMessage {
+  waMessageId: string;
+  kind: MessageKind;
+  text: string | null;
+  /** Mensagem enviada pela loja? */
+  fromMe: boolean;
+}
+
+export interface MessageReactions {
+  customer?: string;
+  store?: string;
 }
 
 export type SystemEventType =

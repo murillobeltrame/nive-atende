@@ -111,8 +111,11 @@ export class EvolutionService implements WhatsAppService {
     }
   }
 
-  sendText(jid: string, text: string, delayMs?: number): Promise<SendResult> {
-    return this.deps.client.sendText(jid, text, delayMs);
+  sendText(...a: Parameters<EvolutionClient["sendText"]>): Promise<SendResult> {
+    return this.deps.client.sendText(...a);
+  }
+  sendReaction(...a: Parameters<EvolutionClient["sendReaction"]>): Promise<SendResult> {
+    return this.deps.client.sendReaction(...a);
   }
   sendMedia(jid: string, media: Parameters<EvolutionClient["sendMedia"]>[1]): Promise<SendResult> {
     return this.deps.client.sendMedia(jid, media);

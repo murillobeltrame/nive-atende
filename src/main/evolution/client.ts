@@ -14,9 +14,18 @@ export interface SendResult {
   waMessageId: string | null;
 }
 
+/** Mensagem que está sendo respondida (citação). */
+export interface QuotedRef {
+  waMessageId: string;
+  fromMe: boolean;
+  text: string;
+}
+
 /** Interface usada pelo motor (permite um falso nos testes). */
 export interface WhatsAppGateway {
-  sendText(jid: string, text: string, delayMs?: number): Promise<SendResult>;
+  sendText(jid: string, text: string, delayMs?: number, quoted?: QuotedRef): Promise<SendResult>;
+  /** Reage a uma mensagem (emoji vazio tira a reação). */
+  sendReaction?(jid: string, waMessageId: string, fromMe: boolean, emoji: string): Promise<SendResult>;
   sendMedia(jid: string, media: { mediatype: "image" | "video" | "document"; mimetype: string; media: string; fileName?: string; caption?: string }): Promise<SendResult>;
   sendAudio(jid: string, base64: string): Promise<SendResult>;
   sendSticker(jid: string, base64: string): Promise<SendResult>;
@@ -148,12 +157,18 @@ export class EvolutionClient implements WhatsAppGateway {
     });
   }
 
-  async sendText(jid: string, text: string, delayMs = 0): Promise<SendResult> {
+  async sendReaction(jid: string, waMessageId: string, fromMe: boolean, emoji: string): Promise<SendResult> {
+    const data = await this.request("POST", `/message/sendReaction/${this.instance}`, { key: { remoteJid: jid, fromMe, id: waMessageId }, reaction: emoji });
+    return { waMessageId: extractId(data) };
+  }
+
+  async sendText(jid: string, text: string, delayMs = 0, quoted?: QuotedRef): Promise<SendResult> {
     const data = await this.request("POST", `/message/sendText/${this.instance}`, {
       number: jid,
       text,
       delay: delayMs,
       linkPreview: false,
+      ...(quoted ? { quoted: { key: { remoteJid: jid, fromMe: quoted.fromMe, id: quoted.waMessageId }, message: { conversation: quoted.text } } } : {}),
     });
     return { waMessageId: extractId(data) };
   }

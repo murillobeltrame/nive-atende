@@ -220,7 +220,7 @@ export class NiveClient implements NiveApi {
     this.offsetMs = Math.round((sentAt + receivedAt) / 2 - (server + 500));
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, opts: { timeoutMs?: number; held?: boolean } = {}): Promise<T> {
     const { baseUrl, storeSlug, apiKey } = this.cfg();
     if (!apiKey) throw new NiveApiError("Chave da API Nive não configurada", 401);
     if (!storeSlug) throw new NiveApiError("Slug da loja não configurado", 400);
@@ -234,9 +234,10 @@ export class NiveClient implements NiveApi {
         Accept: "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 15000),
     });
-    this.measureClock(res, sentAt);
+    // resposta segurada pelo servidor não serve para medir o relógio
+    if (!opts.held) this.measureClock(res, sentAt);
     const text = await res.text();
     let data: unknown = null;
     try {
@@ -497,12 +498,18 @@ export class NiveClient implements NiveApi {
   }
 
   /** Pedidos da tela de conversas do ERP; null quando o ERP ainda não tem a ponte. */
-  async bridgeNext(version: string): Promise<{ requests: { id: string; method: string; args: unknown[] }[]; pollMs: number } | null> {
+  async bridgeNext(version: string): Promise<{ requests: { id: string; method: string; args: unknown[] }[]; pollMs: number; held: boolean } | null> {
     try {
-      const out = await this.request<{ requests?: Json[]; pollMs?: number }>("GET", `/integrations/nive-atende/next?version=${encodeURIComponent(version)}`);
+      const out = await this.request<{ requests?: Json[]; pollMs?: number; held?: boolean }>(
+        "GET",
+        `/integrations/nive-atende/next?version=${encodeURIComponent(version)}&wait=1`,
+        undefined,
+        { timeoutMs: 30_000, held: true },
+      );
       return {
         requests: (out.requests ?? []).map((r) => ({ id: String(r.id), method: String(r.method), args: Array.isArray(r.args) ? r.args : [] })),
         pollMs: n(out.pollMs) || 8_000,
+        held: out.held === true,
       };
     } catch (e) {
       if (e instanceof NiveApiError && e.status === 404) return null;
@@ -511,7 +518,7 @@ export class NiveClient implements NiveApi {
   }
 
   async bridgeRespond(id: string, body: { ok: true; data: unknown } | { ok: false; error: string }): Promise<void> {
-    await this.request("POST", `/integrations/nive-atende/${encodeURIComponent(id)}/response`, body);
+    await this.request("POST", `/integrations/nive-atende/${encodeURIComponent(id)}/response`, body, { timeoutMs: 30_000 });
   }
 
   async upsertActionAlert(input: ActionAlertInput): Promise<boolean> {

@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## v0.5.0 — 2026-11-28
+
+- **WhatsApp mais completo na tela do Nive ERP:** em Conversas do WhatsApp, o ERP agora mostra a foto do contato (de quem deixa a foto pública), as figurinhas e as fotos direto na conversa, vídeos e documentos maiores, e avisa quando o cliente está digitando ou gravando áudio.
+- **Figurinhas favoritas:** na conversa do ERP, clique na estrela da figurinha que o cliente mandou para guardar. As favoritas e as recentes ficam no painel ao lado do campo de mensagem, prontas para enviar. Elas ficam guardadas aqui no computador da loja e continuam lá mesmo se a conversa for apagada. As figurinhas animadas do tipo novo do WhatsApp só abrem no celular e não podem ser guardadas.
+- **Mais ações pelo ERP:** enviar foto, vídeo, arquivo (até 16 MB), áudio gravado e a localização da loja; responder citando uma mensagem; reagir com emoji (não pausa a IA); apagar para todos; e pedir a sugestão da IA.
+- **Entregue e lida:** as mensagens enviadas a partir desta versão mostram no ERP quando foram entregues e lidas (se o cliente deixa a confirmação de leitura ligada).
+- **Resposta mais rápida na tela do ERP:** com a tela aberta, o pedido chega aqui quase na hora, com menos consultas pela internet.
+
 ## v0.4.1 — 2026-11-28
 
 - **Atualização sem ninguém clicar (Windows):** a versão nova já era baixada sozinha, mas só entrava quando alguém clicava em "Atualizar agora" ou fechava o programa. Agora ela entra sozinha quando o computador fica 10 minutos parado sem conversa no WhatsApp, ou de madrugada. O programa fecha e abre de novo em alguns segundos, do jeito que estava (na bandeja, se estava escondido), e as mensagens desse intervalo são respondidas quando ele volta. Nunca reinicia no meio de um atendimento.

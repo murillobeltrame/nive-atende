@@ -10,7 +10,9 @@ import type {
   ConversationState,
   MessageKind,
   MessageOrigin,
+  MessageReactions,
   MessageStatus,
+  QuotedMessage,
   Reservation,
   ReservationStatus,
   ReservationCustomerStatus,
@@ -74,6 +76,13 @@ CREATE TABLE IF NOT EXISTS media (
   message_id TEXT PRIMARY KEY,
   mime TEXT NOT NULL,
   data BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS favorite_stickers (
+  id TEXT PRIMARY KEY,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS identity_sessions (
@@ -144,6 +153,7 @@ export function localDay(ts: number): string {
 export interface NewMessage {
   conversationId: string;
   geo?: { lat: number; lng: number } | null;
+  quoted?: QuotedMessage | null;
   waMessageId?: string | null;
   origin: MessageOrigin;
   kind: MessageKind;
@@ -189,6 +199,7 @@ export class Store {
     if (!cols.includes("customer_candidates")) this.db.exec("ALTER TABLE reservations ADD COLUMN customer_candidates TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as Row[]).map((c) => str(c.name));
     if (!msgCols.includes("geo")) this.db.exec("ALTER TABLE messages ADD COLUMN geo TEXT");
+    for (const c of ["quoted", "reactions", "ack"]) if (!msgCols.includes(c)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${c} TEXT`);
     if (!cols.includes("customer_status")) this.db.exec("ALTER TABLE reservations ADD COLUMN customer_status TEXT NOT NULL DEFAULT 'none'");
   }
 
@@ -391,6 +402,9 @@ export class Store {
       author: strOrNull(r.author),
       eventType: strOrNull(r.event_type) as SystemEventType | null,
       geo: parseGeo(r.geo),
+      quoted: parseJson<QuotedMessage>(r.quoted),
+      reactions: parseJson<MessageReactions>(r.reactions),
+      ack: strOrNull(r.ack) as ChatMessage["ack"],
     };
   }
 
@@ -399,8 +413,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO messages(id, conversation_id, wa_message_id, origin, kind, text, transcript, media_mime,
-          has_media, file_name, duration_sec, created_at, status, author, event_type, processed, geo)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          has_media, file_name, duration_sec, created_at, status, author, event_type, processed, geo, quoted)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -420,6 +434,7 @@ export class Store {
         m.eventType ?? null,
         m.processed === false ? 0 : 1,
         m.geo ? `${m.geo.lat},${m.geo.lng}` : null,
+        m.quoted ? JSON.stringify(m.quoted) : null,
       );
     return this.getMessage(id)!;
   }
@@ -439,6 +454,19 @@ export class Store {
     if (patch.status !== undefined) this.db.prepare("UPDATE messages SET status = ? WHERE id = ?").run(patch.status, id);
     if (patch.transcript !== undefined) this.db.prepare("UPDATE messages SET transcript = ? WHERE id = ?").run(patch.transcript, id);
     if (patch.text !== undefined) this.db.prepare("UPDATE messages SET text = ? WHERE id = ?").run(patch.text, id);
+    return this.getMessage(id)!;
+  }
+
+  setReaction(id: string, who: keyof MessageReactions, emoji: string): ChatMessage {
+    const next: MessageReactions = { ...this.getMessage(id)?.reactions };
+    if (emoji) next[who] = emoji;
+    else delete next[who];
+    this.db.prepare("UPDATE messages SET reactions = ? WHERE id = ?").run(Object.keys(next).length ? JSON.stringify(next) : null, id);
+    return this.getMessage(id)!;
+  }
+
+  setAck(id: string, ack: "delivered" | "read"): ChatMessage {
+    this.db.prepare("UPDATE messages SET ack = ? WHERE id = ?").run(ack, id);
     return this.getMessage(id)!;
   }
 
@@ -505,6 +533,34 @@ export class Store {
   getMedia(messageId: string): { mime: string; data: Uint8Array } | null {
     const r = this.db.prepare("SELECT mime, data FROM media WHERE message_id = ?").get(messageId) as Row | undefined;
     return r ? { mime: str(r.mime), data: r.data as Uint8Array } : null;
+  }
+
+  // ------------------------------------------------------------ figurinhas
+  listFavoriteStickers(): string[] {
+    return (this.db.prepare("SELECT id FROM favorite_stickers ORDER BY created_at DESC, rowid DESC LIMIT 200").all() as Row[]).map((r) => str(r.id));
+  }
+
+  getFavoriteSticker(id: string): { mime: string; data: Uint8Array } | null {
+    const r = this.db.prepare("SELECT mime, data FROM favorite_stickers WHERE id = ?").get(id) as Row | undefined;
+    return r ? { mime: str(r.mime), data: r.data as Uint8Array } : null;
+  }
+
+  addFavoriteSticker(id: string, mime: string, data: Uint8Array): void {
+    this.db.prepare("INSERT INTO favorite_stickers(id, mime, data, created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING").run(id, mime, data, Date.now());
+  }
+
+  removeFavoriteSticker(id: string): void {
+    this.db.prepare("DELETE FROM favorite_stickers WHERE id = ?").run(id);
+  }
+
+  /** Mensagens com figurinha já baixada, da mais nova para a mais antiga. */
+  listStickerMessages(limit = 80): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT m.id FROM messages m JOIN media d ON d.message_id = m.id WHERE m.kind = 'sticker' AND m.status <> 'deleted' ORDER BY m.created_at DESC LIMIT ?",
+      )
+      .all(limit) as Row[];
+    return rows.map((r) => str(r.id));
   }
 
   // ------------------------------------------------------------ identificação
@@ -711,6 +767,15 @@ export class Store {
       action: str(r.action),
       result: str(r.result),
     }));
+  }
+}
+
+function parseJson<T>(v: unknown): T | null {
+  if (typeof v !== "string" || !v) return null;
+  try {
+    return JSON.parse(v) as T;
+  } catch {
+    return null;
   }
 }
 

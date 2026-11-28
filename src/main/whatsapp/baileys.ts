@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { release } from "node:os";
 import type { WAMessage, WASocket } from "baileys";
-import type { ConnectionState, SendResult } from "../evolution/client";
+import type { ConnectionState, QuotedRef, SendResult } from "../evolution/client";
 import { parseMessage, parseRevoke, type EvolutionEvent } from "../evolution/parse";
 import type { Transcoder } from "../audio/transcode";
 import type { TestResult } from "../../shared/types";
@@ -362,7 +362,8 @@ export class BaileysService implements WhatsAppService {
     sock.ev.on("messages.update", (updates) => {
       for (const u of updates) {
         const status = (u.update as { status?: number } | undefined)?.status;
-        if (u.key.id && status === 0) this.emit([{ type: "ack", waMessageId: u.key.id, status: "ERROR" }]);
+        const name = ({ 0: "ERROR", 3: "DELIVERY_ACK", 4: "READ", 5: "PLAYED" } as Record<number, string>)[status ?? -1];
+        if (u.key.id && name) this.emit([{ type: "ack", waMessageId: u.key.id, status: name }]);
       }
     });
   }
@@ -385,7 +386,12 @@ export class BaileysService implements WhatsAppService {
       return;
     }
     const parsed = parseMessage(msg as unknown as Record<string, unknown>);
-    if (!parsed || parsed.ignorable) return;
+    if (!parsed) return;
+    if (parsed.ignorable) {
+      // tirou a reação: não é mensagem, só atualiza a que tinha a reação
+      if (parsed.reactionTo) this.emit([parsed]);
+      return;
+    }
     if (!parsed.fromMe) this.watchPresence(sock, parsed.remoteJid);
     if (MEDIA_KINDS.has(parsed.kind) && !parsed.base64) {
       const size = Number(
@@ -413,8 +419,17 @@ export class BaileysService implements WhatsAppService {
     return { waMessageId: m?.key.id ?? null };
   }
 
-  async sendText(jid: string, text: string): Promise<SendResult> {
-    return BaileysService.result(await this.requireSock().sendMessage(jid, { text }));
+  async sendText(jid: string, text: string, _delayMs?: number, quoted?: QuotedRef): Promise<SendResult> {
+    if (!quoted) return BaileysService.result(await this.requireSock().sendMessage(jid, { text }));
+    // a original pode não estar mais na memória: o WhatsApp acha pelo id e usa o texto no quadrinho
+    const original =
+      this.raw.get(quoted.waMessageId) ??
+      ({ key: { remoteJid: jid, id: quoted.waMessageId, fromMe: quoted.fromMe }, message: { conversation: quoted.text } } as WAMessage);
+    return BaileysService.result(await this.requireSock().sendMessage(jid, { text }, { quoted: original }));
+  }
+
+  async sendReaction(jid: string, waMessageId: string, fromMe: boolean, emoji: string): Promise<SendResult> {
+    return BaileysService.result(await this.requireSock().sendMessage(jid, { react: { text: emoji, key: { remoteJid: jid, id: waMessageId, fromMe } } }));
   }
 
   async sendMedia(

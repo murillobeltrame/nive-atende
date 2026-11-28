@@ -1,4 +1,5 @@
 // Processo principal do Electron: janela, ícone na bandeja, IPC e ligação entre os serviços.
+import { StickerBox } from "./stickers";
 import { ErpBridge } from "./erp-bridge";
 import { ActionAlertSync } from "./action-alerts";
 import { Simulator } from "./simulator";
@@ -119,6 +120,11 @@ function wa(): WhatsAppService {
 /** O motor envia sempre pelo serviço ativo. */
 const gateway: WhatsAppGateway = {
   sendText: (...a) => wa().sendText(...a),
+  sendReaction: (...a) => {
+    const svc = wa();
+    if (!svc.sendReaction) throw new Error("Este WhatsApp não envia reações.");
+    return svc.sendReaction(...a);
+  },
   sendMedia: (...a) => wa().sendMedia(...a),
   sendAudio: (...a) => wa().sendAudio(...a),
   sendSticker: (...a) => wa().sendSticker(...a),
@@ -185,6 +191,24 @@ async function getAvatar(conversationId: string): Promise<string | null> {
   avatarInFlight.set(conversationId, job);
   return job;
 }
+
+/** Miniatura da foto para a lista do Nive ERP (a foto inteira pesaria na ponte). */
+const avatarThumbs = new Map<string, { full: string; thumb: string }>();
+async function getAvatarThumb(conversationId: string): Promise<string | null> {
+  const full = await getAvatar(conversationId);
+  if (!full) return null;
+  const known = avatarThumbs.get(conversationId);
+  if (known?.full === full) return known.thumb;
+  const img = nativeImage.createFromDataURL(full);
+  if (img.isEmpty()) return null;
+  const thumb = `data:image/jpeg;base64,${img.resize({ width: 112, quality: "good" }).toJPEG(80).toString("base64")}`;
+  if (avatarThumbs.size > 500) avatarThumbs.clear();
+  avatarThumbs.set(conversationId, { full, thumb });
+  return thumb;
+}
+
+/** Quem está digitando agora, para a tela do Nive ERP (sem aviso de "parou", vale por 20 s). */
+const typingNow = new Map<string, { state: "composing" | "recording"; until: number }>();
 
 /** Texto do resumo do dia (notificação e WhatsApp do dono). */
 function summaryText(d: ReturnType<typeof engine.dailySummary>): string {
@@ -361,7 +385,11 @@ function navigate(t: NavigateTarget): void {
 
 engine.on("message", (m) => send(EVENTS.message, m));
 engine.on("activity", (a) => send(EVENTS.activity, a));
-engine.on("typing", (t) => send(EVENTS.typing, t));
+engine.on("typing", (t) => {
+  if (t.state) typingNow.set(t.conversationId, { state: t.state, until: Date.now() + 20_000 });
+  else typingNow.delete(t.conversationId);
+  send(EVENTS.typing, t);
+});
 engine.on("conversationDeleted", (id) => {
   send(EVENTS.conversationDeleted, id);
   refreshTray();
@@ -566,6 +594,18 @@ function usageSummary(): UsageSummary {
   };
 }
 
+/** Mídia da mensagem: do banco ou, se ainda não baixou, do WhatsApp. */
+async function getMediaBytes(messageId: string): Promise<{ mime: string; data: Uint8Array } | null> {
+  const media = store.getMedia(messageId) ?? simulator.getMedia(messageId);
+  if (media) return media;
+  const m = store.getMessage(messageId);
+  if (!m?.waMessageId || !m.hasMedia) return null;
+  const fetched = await wa().getMediaBase64(m.waMessageId, m.conversationId, m.origin !== "consumidor").catch(() => null);
+  if (!fetched) return null;
+  store.saveMedia(m.id, fetched.mimetype, Buffer.from(fetched.base64, "base64"));
+  return store.getMedia(messageId);
+}
+
 // ------------------------------------------------------------------ IPC
 async function connectWhatsapp(): Promise<QrState> {
   const service = wa();
@@ -711,15 +751,7 @@ const handlers: { [K in RpcMethod]: (...args: Parameters<NiveAtendeApi[K]>) => R
   getConversation: (id) => store.getConversation(id),
   getMessages: (id) => store.listMessages(id),
   getMedia: async (messageId) => {
-    let media = store.getMedia(messageId) ?? simulator.getMedia(messageId);
-    if (!media) {
-      const m = store.getMessage(messageId);
-      if (!m?.waMessageId || !m.hasMedia) return null;
-      const fetched = await wa().getMediaBase64(m.waMessageId, m.conversationId, m.origin !== "consumidor").catch(() => null);
-      if (!fetched) return null;
-      store.saveMedia(m.id, fetched.mimetype, Buffer.from(fetched.base64, "base64"));
-      media = store.getMedia(messageId);
-    }
+    const media = await getMediaBytes(messageId);
     if (!media) return null;
     const mime = media.mime.split(";")[0] ?? "application/octet-stream";
     return `data:${mime};base64,${Buffer.from(media.data).toString("base64")}`;
@@ -802,6 +834,7 @@ const handlers: { [K in RpcMethod]: (...args: Parameters<NiveAtendeApi[K]>) => R
 
 // ------------------------------------------------------------------ conversas no Nive ERP
 const erpBridge = new ErpBridge({
+  stickers: new StickerBox(store),
   next: (version) => nive.bridgeNext(version),
   respond: (id, body) => nive.bridgeRespond(id, body),
   version: app.getVersion(),
@@ -811,7 +844,20 @@ const erpBridge = new ErpBridge({
   getMessages: (id) => store.listMessages(id),
   getMedia: async (messageId) => (await handlers.getMedia(messageId)) ?? null,
   markRead: (id) => handlers.markRead(id),
-  sendText: (id, text, author) => engine.sendHumanText(id, text, author),
+  getMediaBytes: (messageId) => getMediaBytes(messageId),
+  getAvatar: (id, size) => (store.getConversation(id) ? (size === "small" ? getAvatarThumb(id) : getAvatar(id)) : Promise.resolve(null)),
+  typing: (id) => {
+    const t = typingNow.get(id);
+    return t && t.until > Date.now() ? t.state : null;
+  },
+  sendText: (id, text, author, quotedMessageId) => engine.sendHumanText(id, text, author, quotedMessageId),
+  sendMedia: (id, media, author) => engine.sendHumanMedia(id, media, author),
+  sendAudio: (id, base64, mime, author) => engine.sendHumanAudio(id, base64, mime, author),
+  sendStoreLocation: (id, author) => engine.sendStoreLocation(id, "humano", author),
+  sendSticker: (id, sticker, author) => engine.sendHumanSticker(id, sticker, author),
+  react: (messageId, emoji) => engine.reactToMessage(messageId, emoji),
+  deleteMessage: (messageId) => engine.deleteMessage(messageId),
+  suggestReply: (id) => engine.suggestReply(id),
   takeOver: (id, author) => engine.takeOver(id, author),
   returnToAi: (id) => engine.returnToAi(id),
   log: (level, msg, err) => log("app", level, msg, err),

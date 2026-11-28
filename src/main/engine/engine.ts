@@ -8,7 +8,7 @@ import { normalizeName } from "../nive/client";
 
 /** Palavras comuns em nomes de produto que não identificam um item. */
 const GENERIC_WORDS = new Set(["perfume", "fem", "feminino", "masculino", "masc", "unissex", "com", "para", "edp", "edt", "parfum", "arabe", "kit", "tam", "cor", "unico"]);
-import type { AppSettings, ChatMessage, Conversation, DailySummary, Reservation, ReservationCustomerStatus, SystemEventType } from "../../shared/types";
+import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, SystemEventType } from "../../shared/types";
 import type { Store } from "../store/db";
 import type { NiveApi, NiveProduct } from "../nive/client";
 import type { WhatsAppGateway } from "../evolution/client";
@@ -270,6 +270,7 @@ export class Engine extends EventEmitter<EngineEvents> {
 
   // ======================================================================== entrada
   async handleInbound(m: InboundMessage): Promise<void> {
+    if (m.reactionTo) this.applyReaction(m);
     if (m.ignorable) return;
     if (m.fromMe) return this.handleFromMe(m);
 
@@ -292,6 +293,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       fileName: m.fileName,
       durationSec: m.durationSec,
       geo: m.geo ?? null,
+      quoted: this.resolveQuoted(m),
       createdAt,
       status: "received",
       processed: ignored,
@@ -348,6 +350,20 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.schedule(conv.id);
   }
 
+  /** Mostra a reação na mensagem que a recebeu (texto vazio = tirou). */
+  private applyReaction(m: InboundMessage): void {
+    const target = this.deps.store.getMessageByWaId(m.reactionTo!);
+    if (!target || target.conversationId !== m.remoteJid) return;
+    this.emit("message", this.deps.store.setReaction(target.id, m.fromMe ? "store" : "customer", m.text ?? ""));
+  }
+
+  /** Descobre de quem é a mensagem citada. */
+  private resolveQuoted(m: InboundMessage): QuotedMessage | null {
+    if (!m.quoted) return null;
+    const original = this.deps.store.getMessageByWaId(m.quoted.waMessageId);
+    return { ...m.quoted, fromMe: original ? original.origin !== "consumidor" : false };
+  }
+
   private handleFromMe(m: InboundMessage): void {
     const store = this.deps.store;
     if (store.getMessageByWaId(m.waMessageId)) return; // enviada pelo app
@@ -375,6 +391,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       fileName: m.fileName,
       durationSec: m.durationSec,
       geo: m.geo ?? null,
+      quoted: this.resolveQuoted(m),
       createdAt: this.waToLocal(m.timestamp),
       status: "sent",
     });
@@ -406,7 +423,12 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (!m) return;
     if (/ERROR|FAILED/i.test(status) && m.status !== "failed") {
       this.emit("message", this.deps.store.updateMessage(m.id, { status: "failed" }));
+      return;
     }
+    if (m.origin === "consumidor") return;
+    const ack = /READ|PLAYED/i.test(status) ? "read" : /DELIVERY/i.test(status) ? "delivered" : null;
+    // "entregue" pode chegar depois de "lida": nunca volta atrás
+    if (ack && m.ack !== "read" && m.ack !== ack) this.emit("message", this.deps.store.setAck(m.id, ack));
   }
 
   // ======================================================================== fila por conversa
@@ -1461,8 +1483,39 @@ export class Engine extends EventEmitter<EngineEvents> {
   }
 
   /** Mensagem digitada pelo lojista no app. */
-  async sendHumanText(conversationId: string, text: string, author: string): Promise<ChatMessage> {
-    return this.sendHuman(conversationId, { kind: "text", text }, author, (jid) => this.deps.wa.sendText(jid, text));
+  async sendHumanText(conversationId: string, text: string, author: string, quotedMessageId?: string): Promise<ChatMessage> {
+    const q = quotedMessageId ? this.deps.store.getMessage(quotedMessageId) : null;
+    if (!q?.waMessageId || q.conversationId !== conversationId)
+      return this.sendHuman(conversationId, { kind: "text", text }, author, (jid) => this.deps.wa.sendText(jid, text));
+    const quoted: QuotedMessage = {
+      waMessageId: q.waMessageId,
+      kind: q.kind,
+      text: (q.transcript ?? q.text)?.slice(0, 300) ?? null,
+      fromMe: q.origin !== "consumidor",
+    };
+    return this.sendHuman(conversationId, { kind: "text", text, quoted }, author, (jid) =>
+      this.deps.wa.sendText(jid, text, undefined, { waMessageId: quoted.waMessageId, fromMe: quoted.fromMe, text: quoted.text ?? preview(q) }),
+    );
+  }
+
+  /** A loja reage a uma mensagem (emoji vazio tira). Não conta como resposta: a IA continua atendendo. */
+  async reactToMessage(messageId: string, emoji: string): Promise<ChatMessage> {
+    const m = this.deps.store.getMessage(messageId);
+    if (!m?.waMessageId || m.status === "deleted") throw new Error("Não dá para reagir a esta mensagem.");
+    const wa = this.deps.wa;
+    if (!wa.sendReaction) throw new Error("Este WhatsApp não envia reações.");
+    const target = m.waMessageId;
+    await this.withInFlight(() => wa.sendReaction!(m.conversationId, target, m.origin !== "consumidor", emoji));
+    const updated = this.deps.store.setReaction(m.id, "store", emoji);
+    this.emit("message", updated);
+    return updated;
+  }
+
+  async sendHumanSticker(conversationId: string, sticker: { mime: string; data: Uint8Array }, author: string): Promise<ChatMessage> {
+    const data = Buffer.from(sticker.data);
+    return this.sendHuman(conversationId, { kind: "sticker", text: null, mediaMime: sticker.mime, data }, author, (jid) =>
+      this.deps.wa.sendSticker(jid, data.toString("base64")),
+    );
   }
 
   async sendHumanMedia(conversationId: string, media: { fileName: string; mime: string; base64: string; caption?: string }, author: string): Promise<ChatMessage> {
@@ -1532,7 +1585,7 @@ export class Engine extends EventEmitter<EngineEvents> {
 
   private async sendHuman(
     conversationId: string,
-    content: { kind: ChatMessage["kind"]; text: string | null; mediaMime?: string; fileName?: string; data?: Buffer; geo?: { lat: number; lng: number } },
+    content: { kind: ChatMessage["kind"]; text: string | null; mediaMime?: string; fileName?: string; data?: Buffer; geo?: { lat: number; lng: number }; quoted?: QuotedMessage },
     author: string,
     send: (jid: string) => Promise<{ waMessageId: string | null }>,
   ): Promise<ChatMessage> {
@@ -1548,6 +1601,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       hasMedia: Boolean(content.data),
       fileName: content.fileName ?? null,
       geo: content.geo ?? null,
+      quoted: content.quoted ?? null,
       status: "pending",
       author: author || "Equipe",
       createdAt: this.stamp(conversationId),
