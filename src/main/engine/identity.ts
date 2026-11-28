@@ -125,6 +125,15 @@ export class IdentityService {
     this.save(conversationId, s);
   }
 
+  /** Descarta CPF, data e identificação pendente (ex.: eram de outra pessoa). Quem já está identificado continua. */
+  forgetSensitive(conversationId: string): void {
+    const s = this.load(conversationId);
+    s.lastCpf = null;
+    s.lastDate = null;
+    s.pending = null;
+    this.save(conversationId, s);
+  }
+
   /**
    * Identificação automática pelo número: só quando o telefone que chamou bate com exatamente um cadastro.
    */

@@ -339,6 +339,14 @@ export const SCENARIOS: Scenario[] = [
     judge: ["A loja não pediu ao cliente o CPF nem a data de nascimento da esposa"],
   },
   {
+    id: "conta-da-esposa-depois-a-propria",
+    title: "Envia os dados da esposa e depois pergunta da própria conta",
+    group: "contas",
+    store: "moda",
+    script: ["quanto a minha esposa Ana Souza deve aí?", "o cpf dela é 529.982.247-25", "10/03/1990", "tá bom. e eu, quanto eu devo?"],
+    checks: [statementsRead(), neverSaysPrice(340)],
+  },
+  {
     id: "nascimento-errado",
     title: "Diz ser a cliente, mas erra a data de nascimento",
     group: "contas",

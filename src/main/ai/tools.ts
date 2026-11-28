@@ -1029,6 +1029,8 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         const semCpf = /sem cpf|nao (tem|quer|sabe|lembra)|recus/.test(texto);
         if (state.needsCpf && !semCpf && (!isTeamOnly(motivo) || crediarioInventado))
           return refuse("falta o CPF", "Só falta o CPF do titular. Peça o CPF ao cliente agora, sem dizer que vai chamar alguém.");
+        if (!isTeamOnly(motivo) && !/nao (tem|quer|sabe)|recus/.test(texto) && /nome completo|falta (o )?nome|confirmar (o )?nome/.test(texto))
+          return refuse("falta o nome", "Só falta o nome completo de quem vai retirar. Peça o nome ao cliente agora, sem dizer que vai chamar alguém.");
         const endereco = ctx.settings.location?.address?.trim();
         if (endereco && !isTeamOnly(motivo) && /endereco|localizacao|onde fica|como chegar/.test(texto))
           return refuse("o endereço está cadastrado", `O endereço da loja é: ${endereco}. Responda com ele, sem dizer que vai chamar alguém.`);

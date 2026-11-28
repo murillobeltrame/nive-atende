@@ -742,9 +742,14 @@ export class Engine extends EventEmitter<EngineEvents> {
 
     // guarda CPF/datas digitados antes de montar o texto da IA
     const reloaded = fresh.map((m) => store.getMessage(m.id)!);
-    for (const m of reloaded) {
-      const g = guardText(m.transcript ?? m.text ?? "");
-      this.identity.rememberSensitive(conv.id, g.cpfs, g.dates);
+    if (this.asksAboutOtherPerson(conv.id)) {
+      // dados de outra pessoa não ficam guardados: senão, "e eu, quanto devo?" abriria a conta dela
+      this.identity.forgetSensitive(conv.id);
+    } else {
+      for (const m of reloaded) {
+        const g = guardText(m.transcript ?? m.text ?? "");
+        this.identity.rememberSensitive(conv.id, g.cpfs, g.dates);
+      }
     }
 
     // conversa já encaminhada para a equipe: a IA segue atendendo, sabendo do motivo

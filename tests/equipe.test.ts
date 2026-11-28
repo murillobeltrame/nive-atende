@@ -380,3 +380,41 @@ describe("cancelamento só com pedido feito depois da reserva", () => {
     expect(acceptsCancel(["não"], "Quer que eu cancele?")).toBe(false);
   });
 });
+
+describe("dados de outra pessoa não ficam guardados", () => {
+  const tryAll = () => [toolCall("identificar_cliente"), toolCall("confirmar_data_nascimento"), toolCall("consultar_contas"), reply("Certo!")];
+
+  it("pedir a própria conta depois não abre a da esposa com o CPF e a data enviados antes", async () => {
+    for (const calls of [tryAll, () => [reply("Só a titular pode consultar.")]]) {
+      const t = setup();
+      for (const text of ["quanto a minha esposa Ana Souza deve?", "o cpf dela é 529.982.247-25", "10/03/1990"]) await say(t, text, ...calls());
+      await say(t, "tá, e eu, quanto eu devo?", ...tryAll());
+      expect(t.nive.calls.filter((c) => c.startsWith("statement:") || c.startsWith("cpf:"))).toEqual([]);
+      expect(output(t, "consultar_contas")).toContain("NAO_IDENTIFICADO");
+    }
+  });
+
+  it("depois disso, o cliente ainda consulta a própria conta com os próprios dados", async () => {
+    const t = setup();
+    for (const text of ["quanto a minha esposa deve?", "390.533.447-05"]) await say(t, text, reply("Só a titular pode consultar."));
+    await say(t, "e quanto eu devo? meu cpf é 529.982.247-25", toolCall("identificar_cliente"), reply("Qual a sua data de nascimento?"));
+    await say(t, "10/03/1990", toolCall("confirmar_data_nascimento"), toolCall("consultar_contas"), reply("Certo!"));
+    expect(t.nive.calls.filter((c) => c.startsWith("statement:"))).toEqual(["statement:c-ana"]);
+  });
+});
+
+describe("faltar o nome da reserva não é caso para a equipe", () => {
+  it("recusa uma vez e manda pedir o nome", async () => {
+    for (const motivo of ["confirmar nome completo para reserva", "precisa confirmar nome completo para reservar", "reserva de produto; falta nome completo para registrar"]) {
+      const t = setup();
+      const conv = await say(t, "separa a bolsa", transfer(motivo), reply("Me passa seu nome completo?"));
+      expect(output(t, "transferir_para_humano"), motivo).toContain("nome");
+      expect(conv.state, motivo).not.toBe("precisa_humano");
+    }
+  });
+
+  it("se a IA insistir, vai para a equipe", async () => {
+    const conv = await say(setup(), "separa a bolsa", transfer("confirmar nome completo"), transfer("cliente não quer informar o nome completo"), reply("Um colega vai continuar com você."));
+    expect(conv.state).toBe("precisa_humano");
+  });
+});
