@@ -24,8 +24,8 @@ export function UpdateBanner() {
     return (
       <div className="update-banner" role="status">
         <span>
-          <strong>Nova versão {update.version} pronta.</strong> O programa fecha e abre de novo em alguns segundos; as mensagens que chegarem
-          nesse intervalo são respondidas quando ele voltar.
+          <strong>Nova versão {update.version} pronta.</strong> Se ninguém clicar, ela entra sozinha quando o computador estiver parado. O
+          programa fecha e abre de novo em alguns segundos; as mensagens que chegarem nesse intervalo são respondidas quando ele voltar.
         </span>
         <span className="update-actions">
           <button

@@ -157,3 +157,62 @@ describe("desenvolvimento", () => {
     expect(called).toBe(false);
   });
 });
+
+describe("Windows: instala sozinho em hora tranquila", () => {
+  const MIN = 60_000;
+  async function readyAt(t0: number) {
+    let now = t0;
+    const a = fakeAuto();
+    const u = new Updater({ currentVersion: "0.4.0", mode: "auto", platform: "win32", auto: a.backend, now: () => now });
+    a.setCheck((h) => h.ready("0.4.1"));
+    await u.check();
+    return { a, u, advance: (ms: number) => (now += ms) };
+  }
+  const parado = { idleSeconds: 15 * 60, lastChatAt: null, hour: 14 };
+
+  it("computador parado e sem conversa: instala", async () => {
+    const { a, u, advance } = await readyAt(1_000_000);
+    advance(6 * MIN);
+    expect(u.installIfQuiet(parado)).toBe(true);
+    expect(a.calls.install).toBe(1);
+  });
+
+  it("espera uns minutos depois de baixar", async () => {
+    const { a, u, advance } = await readyAt(1_000_000);
+    advance(2 * MIN);
+    expect(u.installIfQuiet(parado)).toBe(false);
+    expect(a.calls.install).toBe(0);
+  });
+
+  it("alguém usando o computador à tarde: não instala", async () => {
+    const { u, advance } = await readyAt(1_000_000);
+    advance(30 * MIN);
+    expect(u.installIfQuiet({ ...parado, idleSeconds: 30 })).toBe(false);
+  });
+
+  it("conversa acontecendo: não instala nem de madrugada", async () => {
+    const { u, advance } = await readyAt(1_000_000);
+    const now = advance(30 * MIN);
+    expect(u.installIfQuiet({ idleSeconds: 3600, lastChatAt: now - MIN, hour: 3 })).toBe(false);
+    expect(u.installIfQuiet({ idleSeconds: 3600, lastChatAt: now - 5 * MIN, hour: 3 })).toBe(true);
+  });
+
+  it("de madrugada instala mesmo com o computador em uso", async () => {
+    const { u, advance } = await readyAt(1_000_000);
+    advance(30 * MIN);
+    expect(u.installIfQuiet({ idleSeconds: 0, lastChatAt: null, hour: 3 })).toBe(true);
+  });
+
+  it("ainda baixando ou no Mac: nunca instala sozinho", async () => {
+    const a = fakeAuto();
+    let now = 0;
+    const u = new Updater({ currentVersion: "0.4.0", mode: "auto", platform: "win32", auto: a.backend, now: () => now });
+    a.setCheck((h) => h.available("0.4.1"));
+    await u.check();
+    now += 60 * MIN;
+    expect(u.installIfQuiet(parado)).toBe(false);
+    const mac = new Updater({ currentVersion: "0.4.0", mode: "manual", platform: "darwin", fetchImpl: fetchRelease(release("0.4.1")) });
+    await mac.check();
+    expect(mac.installIfQuiet(parado)).toBe(false);
+  });
+});

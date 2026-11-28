@@ -2,10 +2,10 @@
 import { ErpBridge } from "./erp-bridge";
 import { ActionAlertSync } from "./action-alerts";
 import { Simulator } from "./simulator";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, safeStorage, shell, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { EVENTS, type NiveAtendeApi, type RpcMethod } from "../shared/ipc";
 import type { AiProviderId, NavigateTarget, QrState, StatusSnapshot, TestResult, UsageSummary } from "../shared/types";
 import { Store, localDay } from "./store/db";
@@ -231,6 +231,7 @@ function syncReservations(): void {
 function handleWaEvents(source: WhatsAppService, events: EvolutionEvent[]): void {
   if (source !== wa()) return; // eventos do modo inativo são ignorados
   for (const ev of events) {
+    if (ev.type === "message" || ev.type === "typing") lastChatAt = Date.now();
     if (ev.type === "message") void engine.handleInbound(ev).catch((e) => console.error("[whatsapp]", e));
     else if (ev.type === "revoke") engine.handleRevoke(ev.remoteJid, ev.waMessageId);
     else if (ev.type === "typing") engine.handleTyping(ev.jid, ev.state);
@@ -268,6 +269,20 @@ async function applyWhatsappMode(): Promise<void> {
 }
 
 // ------------------------------------------------------------------ atualização do programa
+/** Última conversa no WhatsApp: não reinicia para instalar no meio de um atendimento. */
+let lastChatAt: number | null = null;
+/** Reiniciou sozinho para instalar: volta como estava (na bandeja, se a janela estava escondida). */
+const reopenHiddenFlag = (): string => join(app.getPath("userData"), "reabrir-oculto");
+let startHidden = process.argv.includes("--hidden");
+try {
+  if (existsSync(reopenHiddenFlag())) {
+    startHidden = true;
+    rmSync(reopenHiddenFlag(), { force: true });
+  }
+} catch {
+  /* sem a marca, abre normal */
+}
+
 /** Windows instala sozinho; no Mac (instalador sem assinatura da Apple) só avisa e abre o download. */
 const updateMode: "auto" | "manual" | "off" = !app.isPackaged ? "off" : process.platform === "win32" ? "auto" : "manual";
 
@@ -287,6 +302,11 @@ function createAutoBackend(): AutoBackend {
       await autoUpdater.checkForUpdates();
     },
     install: () => {
+      try {
+        if (!win || win.isDestroyed() || !win.isVisible()) writeFileSync(reopenHiddenFlag(), "1");
+      } catch {
+        /* reabre com a janela visível */
+      }
       quitting = true; // senão a janela só se esconde na bandeja
       autoUpdater.quitAndInstall(true, true);
     },
@@ -316,7 +336,7 @@ updater.on("state", (u) => {
     if (Notification.isSupported() && settings.get().app.notify !== "nenhuma") {
       const n = new Notification({
         title: `Nive Atende ${u.version} disponível`,
-        body: u.status === "ready" ? "Abra o programa e clique em Atualizar agora." : "Abra o programa para baixar a versão nova.",
+        body: u.status === "ready" ? "Ela entra sozinha quando o computador estiver parado, ou clique em Atualizar agora." : "Abra o programa para baixar a versão nova.",
         silent: true,
       });
       n.on("click", () => showWindow());
@@ -492,7 +512,7 @@ function createWindow(): void {
     cb(wc === win?.webContents && (permission === "media" || permission === "notifications"));
   });
   win.once("ready-to-show", () => {
-    if (!process.argv.includes("--hidden")) win?.show();
+    if (!startHidden) win?.show();
   });
   win.on("close", (e) => {
     // Fechar no X manda para a bandeja; o atendimento continua.
@@ -899,6 +919,14 @@ void app.whenReady().then(async () => {
   // versão nova nas Releases do GitHub: confere ao abrir e a cada 4 horas
   setTimeout(() => void updater.check(), 20_000);
   setInterval(() => void updater.check(), 4 * 3_600_000);
+  // versão nova já baixada: instala sozinho com o computador parado e sem conversa no momento
+  setInterval(() => {
+    try {
+      updater.installIfQuiet({ idleSeconds: powerMonitor.getSystemIdleTime(), lastChatAt, hour: new Date().getHours() });
+    } catch (e) {
+      log("atualizacao", "warn", "falha ao instalar sozinho", e);
+    }
+  }, 60_000);
   // impede que o sistema suspenda o app (não o PC) enquanto ele está aberto
   powerSaveBlocker.start("prevent-app-suspension");
 });

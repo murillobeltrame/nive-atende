@@ -1,5 +1,6 @@
 // Atualização do app pelas Releases do GitHub.
 // Windows: baixa sozinho em segundo plano e oferece "Atualizar agora" (reinicia já na versão nova).
+//          Sem ninguém clicar, instala sozinho quando o computador está parado e sem conversa no momento.
 // Mac: o instalador não é assinado pela Apple, então o sistema não deixa trocar o app sozinho;
 //      o app só avisa que há versão nova e abre o download.
 import { EventEmitter } from "node:events";
@@ -68,10 +69,39 @@ export function pickInstaller(release: GithubRelease, platform: NodeJS.Platform)
   return safe(asset?.browser_download_url) ?? safe(release.html_url);
 }
 
+/** Hora tranquila para reiniciar e instalar sem ninguém pedir. */
+export interface QuietContext {
+  /** Segundos sem mexer no mouse/teclado do computador. */
+  idleSeconds: number;
+  /** Última mensagem recebida ou enviada no WhatsApp (ms). */
+  lastChatAt: number | null;
+  /** Hora local (0–23). */
+  hour: number;
+}
+
+export const AUTO_INSTALL = {
+  /** espera depois de baixar, para não reiniciar no susto */
+  afterReadyMs: 5 * 60_000,
+  /** computador parado */
+  idleSeconds: 10 * 60,
+  /** sem conversa acontecendo */
+  chatQuietMs: 3 * 60_000,
+  /** de madrugada vale mesmo com alguém no computador (ex.: PC que nunca fica parado) */
+  nightHours: [3, 4] as number[],
+};
+
+/** Pode reiniciar agora? Precisa estar baixada há um tempo, sem conversa recente e com o PC parado (ou de madrugada). */
+export function isQuietTime(ctx: QuietContext, readyAt: number, now: number): boolean {
+  if (now - readyAt < AUTO_INSTALL.afterReadyMs) return false;
+  if (ctx.lastChatAt != null && now - ctx.lastChatAt < AUTO_INSTALL.chatQuietMs) return false;
+  return ctx.idleSeconds >= AUTO_INSTALL.idleSeconds || AUTO_INSTALL.nightHours.includes(ctx.hour);
+}
+
 export class Updater extends EventEmitter<{ state: [UpdateState] }> {
   private current: UpdateState;
   private checking: Promise<UpdateState> | null = null;
   private readonly now: () => number;
+  private readyAt: number | null = null;
 
   constructor(private readonly deps: UpdaterDeps) {
     super();
@@ -100,7 +130,10 @@ export class Updater extends EventEmitter<{ state: [UpdateState] }> {
         const p = Math.max(0, Math.min(100, Math.round(percent)));
         if (p !== this.current.percent) this.set({ percent: p });
       },
-      ready: (version) => this.set({ status: "ready", version, percent: 100, message: null }),
+      ready: (version) => {
+        if (this.current.status !== "ready" || this.current.version !== version) this.readyAt = this.now();
+        this.set({ status: "ready", version, percent: 100, message: null });
+      },
       error: (e) => this.fail(e),
     });
   }
@@ -165,5 +198,13 @@ export class Updater extends EventEmitter<{ state: [UpdateState] }> {
     this.deps.log?.("info", `instalando a versão ${this.current.version}`);
     this.deps.auto.install();
     return true;
+  }
+
+  /** Instala sozinho se a versão nova já está baixada e é hora tranquila. Devolve true se começou a instalar. */
+  installIfQuiet(ctx: QuietContext): boolean {
+    if (this.deps.mode !== "auto" || this.current.status !== "ready" || this.readyAt == null) return false;
+    if (!isQuietTime(ctx, this.readyAt, this.now())) return false;
+    this.deps.log?.("info", `instalando sozinho em hora tranquila (parado há ${Math.round(ctx.idleSeconds / 60)} min, ${ctx.hour}h)`);
+    return this.install();
   }
 }
