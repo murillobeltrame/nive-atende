@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## v0.4.1 — 2026-11-28
+
+- **Atualização sem ninguém clicar (Windows):** a versão nova já era baixada sozinha, mas só entrava quando alguém clicava em "Atualizar agora" ou fechava o programa. Agora ela entra sozinha quando o computador fica 10 minutos parado sem conversa no WhatsApp, ou de madrugada. O programa fecha e abre de novo em alguns segundos, do jeito que estava (na bandeja, se estava escondido), e as mensagens desse intervalo são respondidas quando ele volta. Nunca reinicia no meio de um atendimento.
+
 ## v0.4.0 — 2026-11-28
 
 - **Conversas com cara de WhatsApp:** as mensagens agora aparecem em bolhas com ponta, agrupadas quando são da mesma pessoa, com a hora e os tiques dentro da bolha e o papel de parede ao fundo. No topo da bolha aparece quem respondeu: a IA (azul), você ou "Pelo celular" (verde).
