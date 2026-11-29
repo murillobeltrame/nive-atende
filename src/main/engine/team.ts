@@ -128,6 +128,24 @@ const EXPECTS_REPLY_RE =
 const CLOSING_PHRASES_RE = /\b(nao (quero|preciso|precisa)( de)? mais nada|nao tem (problema|de que)|sem problemas?|qualquer coisa (eu )?(chamo|aviso))\b/g;
 const DECLINES_RE = /^\W*(nao|n|obrigad[oa]|brigad[oa]|obg|valeu|vlw|agradeco|so isso|era isso|por enquanto|vou pensar)\b/;
 
+const WILL_DO_RE =
+  /\b(?:vou|vamos|irei|ja (?:vou|estou|to)|estou|deixa eu|deixe eu)\s+(?:\S+\s+){0,2}(?:separ|reserv|cancel|troc|verific|ver\b|vendo\b|confer|consult|busc|procur|chec|confirm|calcul|mand|envi|pass|registr|anot|fazer\b)/;
+
+/** A IA disse que ela mesma ia fazer algo ("já vou separar"). O que ficou com a equipe não conta. */
+export function promisesAction(text: string): boolean {
+  return splitSentences(text).some((s) => WILL_DO_RE.test(plain(s)) && !isQuestion(s) && !promisesTeam(s));
+}
+
+const TEAM_FOLLOW_UP_RE =
+  /\b(?:vou|vamos|fico de|ficamos de|preciso|deixa eu)\s+(?:\S+\s+){0,2}(?:ver\b|verificar|falar|consultar|confirmar|perguntar|checar|conferir|olhar|ligar|avisar|retornar)|\b(?:te|lhe) (?:aviso|retorno|falo|chamo|respondo|dou (?:um )?retorno)\b|\b(?:aviso|retorno|respondo) (?:voce|vc|ainda|assim|hoje|amanha)\b/;
+const CHASES_RE =
+  /\b(?:conseguiu|conseguiram|novidades?|noticias?|retorno|alguma resposta|teve resposta|deu certo|falou com|falaram com|ja (?:viu|viram|falou|falaram|sabe|sabem|verificou|confirmou|confirmaram|perguntou|chegou|tem)|e ai\b.*\?|ainda nao|nada ainda|ate agora)/;
+
+/** Uma pessoa da equipe ficou de dar um retorno e o cliente está cobrando. Só ela sabe o andamento. */
+export function chasesTeam(current: string[], lastTeam: string | null): boolean {
+  return lastTeam !== null && TEAM_FOLLOW_UP_RE.test(plain(lastTeam)) && current.some((t) => CHASES_RE.test(plain(t)));
+}
+
 /**
  * Por que o cliente não pode ficar sem resposta (null = a IA pode concluir que não precisa responder).
  * A IA decide, mas pergunta, pedido, começo de conversa e resposta a uma pergunta da loja nunca ficam no vácuo.

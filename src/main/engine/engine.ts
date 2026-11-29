@@ -23,7 +23,20 @@ import { newRunState, runTool, toolsFor, type ToolRunState } from "../ai/tools";
 import type { Transcoder } from "../audio/transcode";
 import { CPF_SESSION_TTL_MS, IdentityService } from "./identity";
 import { extractCustomerMoneyValues, extractMoneyValues, formatBRL, guardText } from "./guard";
-import { acceptsCancel, asksAboutOtherPerson, asksForMore, asksToCancel, claimsReservation, customerDroppedIt, isTeamOnly, mustReply, promisesTeam, wantsStockNotice } from "./team";
+import {
+  acceptsCancel,
+  asksAboutOtherPerson,
+  asksForMore,
+  asksToCancel,
+  chasesTeam,
+  claimsReservation,
+  customerDroppedIt,
+  isTeamOnly,
+  mustReply,
+  promisesAction,
+  promisesTeam,
+  wantsStockNotice,
+} from "./team";
 import { localDay } from "../store/db";
 import { callerNational, digitsOnly, registeredToJid, samePhone } from "./phone";
 
@@ -925,6 +938,8 @@ export class Engine extends EventEmitter<EngineEvents> {
     // crediário é sempre decisão da equipe, mesmo que a IA não tenha chamado a transferência
     const askedStoreCredit = fresh.some((m) => STORE_CREDIT_RE.test(store.getMessage(m.id)?.transcript ?? m.text ?? ""));
     if (askedStoreCredit && !state.handoffReason) state.handoffReason = "cliente quer crediário";
+    // a equipe ficou de retornar e o cliente cobrou: só ela sabe o andamento, então precisa ficar sabendo
+    if (!state.handoffReason && this.customerChasesTeam(conv.id, fresh)) state.handoffReason = "cliente cobrou o retorno que a equipe ficou de dar";
     if (state.sendLocation) {
       await this.settleFromMe(conv.id);
       if (!allowed()) return;
@@ -1105,6 +1120,17 @@ export class Engine extends EventEmitter<EngineEvents> {
     };
   }
 
+  /** A última mensagem que uma pessoa da loja escreveu prometia retorno, e o cliente está cobrando. */
+  private customerChasesTeam(conversationId: string, fresh: ChatMessage[]): boolean {
+    const store = this.deps.store;
+    const team = store
+      .listMessages(conversationId, 60)
+      .filter((m) => (m.origin === "humano_app" || m.origin === "humano_celular") && m.status !== "deleted" && m.status !== "failed")
+      .at(-1);
+    const texts = fresh.filter((m) => team && m.createdAt > team.createdAt).map((m) => store.getMessage(m.id)?.transcript ?? m.text ?? "");
+    return chasesTeam(texts, team ? (team.transcript ?? team.text ?? "") : null);
+  }
+
   /** Por que a IA não pode ficar sem responder agora (null = pode). */
   private mustReplyReason(conversationId: string): string | null {
     const msgs = this.deps.store.listMessages(conversationId, 60).filter((m) => m.origin !== "sistema" && m.status !== "deleted");
@@ -1114,6 +1140,9 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (current.some((m) => m.kind !== "text" && m.kind !== "sticker" && !(m.kind === "audio" && m.transcript))) return "o cliente mandou um arquivo";
     if (current.some((m) => STORE_CREDIT_RE.test(m.transcript ?? m.text ?? ""))) return "o cliente falou em crediário";
     const lastStore = start > 0 ? msgs[start - 1]! : null;
+    // "já vou separar" + "tá bom": ficar em silêncio aqui deixaria a promessa sem cumprir
+    if (lastStore?.origin === "ia" && promisesAction(lastStore.text ?? ""))
+      return "você disse que ia fazer algo. Se ainda não fez, faça agora com a ferramenta certa; se já fez, confirme";
     return mustReply(
       current.map((m) => m.transcript ?? m.text ?? ""),
       lastStore ? (lastStore.transcript ?? lastStore.text ?? "") : null,

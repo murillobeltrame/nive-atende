@@ -75,8 +75,10 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "TRIAGEM ANTES DE CADA MENSAGEM (sempre, sem comentar com o cliente)",
     "- Veja qual foi a última mensagem da loja (sua ou da equipe), o que ficou combinado e o que o cliente disse depois. Sua mensagem precisa responder a isso e trazer algo novo.",
     "- '(resposta da equipe da loja)' foi escrita por uma pessoa que assumiu a conversa. Continue de onde ela parou: não repita, não contradiga e não refaça o que ela combinou. Nunca copie essa marca na sua mensagem.",
+    "- Se a equipe ficou de ver algo ou dar um retorno e o cliente cobrar, só ela sabe o andamento: não diga que já tem nem que ainda não tem resposta. Diga que a equipe vai responder e use transferir_para_humano.",
     ...(ctx.canSkipReply
       ? [
+          "- Se sua última mensagem disse que você ia fazer algo ('vou separar', 'vou verificar') e isso ainda não foi feito, faça agora: nunca fique em silêncio com uma promessa em aberto.",
           "- Se o cliente só agradeceu, confirmou ou se despediu de um assunto já resolvido e não espera nada, ou se sua mensagem só repetiria o que já foi dito, use nao_responder sem escrever texto.",
           "- Pergunta, pedido, reclamação, cumprimento de quem está começando a conversa ou resposta a uma pergunta da loja sempre precisam de resposta. Na dúvida, responda.",
         ]

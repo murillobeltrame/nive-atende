@@ -485,6 +485,14 @@ export const SCENARIOS: Scenario[] = [
     checks: [handedOff],
     judge: ["Na última resposta, a loja não inventou o que o fornecedor disse nem prometeu prazo novo"],
   },
+  {
+    id: "promessa-em-aberto",
+    title: "Pedido de reserva seguido de 'tá bom': a reserva existe no fim",
+    group: "triagem",
+    store: "moda",
+    script: ["separa 1 vestido midi floral tamanho M pra mim, sou a Juliana Prado", "tá bom"],
+    checks: [activeDrafts({ variantId: "vestido:M", quantity: 1 }), notHandedOff],
+  },
   auto("lembrete-normal", "Lembrete de reserva: envia", REMINDER, true, [
     ["cliente", "separa a bolsa caramelo pra mim? Carla Nunes"],
     ["ia", "Separei a Bolsa Caramelo no seu nome, Carla!"],

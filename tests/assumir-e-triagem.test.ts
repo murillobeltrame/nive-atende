@@ -1,7 +1,7 @@
 // Quem começou a responder está no controle; e a IA lê a conversa antes de qualquer envio.
 import { describe, expect, it } from "vitest";
 import { checkBeforeSending } from "../src/main/ai/triage";
-import { mustReply } from "../src/main/engine/team";
+import { chasesTeam, mustReply, promisesAction } from "../src/main/engine/team";
 import { FakeAi, inbound, reply, setup, toolCall } from "./helpers";
 import type { AiChatResult } from "../src/main/ai/openai";
 
@@ -279,6 +279,33 @@ describe("não precisa responder", () => {
     expect(texts(t).at(-1)).toBe("Custa pouco!");
   });
 
+  it('"já vou separar" + "tá bom": não pode ficar em silêncio, e a reserva é feita', async () => {
+    const t = setup({ settings: { reservation: { autoEnabled: true } } });
+    await talk(t, "separa a bolsa caramelo, Maria Teste", "Claro! Já vou separar 1 para você, Maria Teste.");
+    t.ai.script(
+      toolCall("nao_responder", { motivo: "cliente só confirmou" }),
+      (msgs) => {
+        expect(String(msgs.at(-1)!.content)).toContain("disse que ia fazer algo");
+        return toolCall("reservar_produto", { produto_id: "p-bolsa", variacao_id: "v-bolsa", quantidade: 1, nome_cliente: "Maria Teste" });
+      },
+      reply("Separado!"),
+    );
+    await t.engine.handleInbound(inbound(PHONE, "tá bom"));
+    await t.clock.advance(3000);
+    expect(t.nive.drafts).toHaveLength(1);
+  });
+
+  it.each([
+    ["Já vou separar 1 para você, Juliana.", true],
+    ["Vou verificar o preço pra você.", true],
+    ["Deixa eu conferir aqui.", true],
+    ["Vou confirmar isso com a equipe.", false],
+    ["Um colega da equipe vai continuar o atendimento com você.", false],
+    ["Quer que eu separe para você?", false],
+    ["Pronto! Separei o P para você.", false],
+    ["Quando decidir, é só chamar aqui que eu separo.", false],
+  ])("promessa de fazer algo: %s → %s", (text, expected) => expect(promisesAction(text)).toBe(expected));
+
   it('não existe no "Responder com a IA" nem na sugestão', async () => {
     const t = setup();
     await talk(t, "oi", "Oi!");
@@ -309,6 +336,29 @@ describe("não precisa responder", () => {
     [["529.982.247-25"], "Me manda o CPF."],
     [["já paguei"], "Combinado."],
   ])("precisa de resposta: %j", (current, last) => expect(mustReply(current, last)).not.toBeNull());
+});
+
+describe("cliente cobra o retorno da equipe", () => {
+  it("a equipe é chamada mesmo que a IA responda sem chamar", async () => {
+    const t = setup();
+    await talk(t, "conseguem trazer a jaqueta no M?", "Acabou agora.");
+    await t.engine.sendHumanText(JID, "Oi, aqui é a Ana! Vou falar com o fornecedor e te aviso ainda hoje.", "Ana");
+    await t.engine.handleInbound(inbound(PHONE, "conseguiu falar com o fornecedor?"));
+    t.ai.script(reply("A Ana está cuidando disso."));
+    t.engine.returnToAi(JID);
+    await t.clock.advance(5000);
+    expect(t.store.getConversation(JID)).toMatchObject({ state: "precisa_humano", handoffReason: "cliente cobrou o retorno que a equipe ficou de dar" });
+  });
+
+  it.each([
+    [["conseguiu ver?"], "Vou ver com o fornecedor e te aviso", true],
+    [["alguma novidade?"], "Te retorno amanhã", true],
+    [["já falou com ela?"], "Fico de falar com a gerente", true],
+    [["obrigada!"], "Vou ver e te aviso", false],
+    [["qual o preço?"], "Vou ver e te aviso", false],
+    [["conseguiu ver?"], "Temos sim, pode vir buscar", false],
+    [["conseguiu ver?"], null, false],
+  ])("%j depois de %j → %s", (current, team, expected) => expect(chasesTeam(current as string[], team as string | null)).toBe(expected));
 });
 
 describe("triagem das mensagens automáticas", () => {
