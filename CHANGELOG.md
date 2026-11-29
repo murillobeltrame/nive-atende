@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## v0.10.0 — 2026-11-29
+
+- **Apelido pesquisado na web:** quando o cliente pede "o perfume da abelhinha" ou "o do frasco dourado" e a loja ainda não tem esse apelido, a IA pode pesquisar qual é o produto antes de responder. Se o programa reconhecer o pedido por apelido e ela for responder sem pesquisar, ele segura a resposta e pede a pesquisa, uma vez. A web só sugere o nome: produto, preço e estoque vêm do Nive ERP. Sem confirmação, a IA é orientada a pedir a marca ou uma foto.
+- **Esgotado não vira outro produto:** a lista que a IA usa para reconhecer apelidos agora inclui os produtos sem estoque. Se o cliente pediu um que acabou, ela é orientada a dizer isso e a oferecer outro só como alternativa.
+- **Apelido só é guardado com o nome confirmado:** a IA precisa perguntar com o nome e o apelido ("É o Atheeri, o da abelhinha?") e o cliente precisa confirmar. Um "sim" para ver a foto ou separar o produto não conta.
+- **Confira seus apelidos:** os que a IA aprendeu antes desta versão continuam em Ajustes → Apelidos de produtos, como "sem confirmação", mas ela não usa. Para voltar a usar um que esteja certo, cadastre-o de novo ali. Os cadastrados pela loja continuam valendo.
+- **Custo e controle:** a pesquisa vem ligada e usa a sua chave da OpenAI ou do Claude. Custa cerca de US$ 0,01 por pesquisa, mais o uso da IA. São até 30 consultas novas por dia, e cada uma pode fazer mais de uma pesquisa. O que foi encontrado fica guardado por 30 dias. Com o Gemini, é preciso ter também a chave da OpenAI ou do Claude. Para desligar: Ajustes → Inteligência artificial → Pesquisar apelidos na web.
+
 ## v0.9.0 — 2026-11-29
 
 - **"Bom dia" não traz assunto antigo:** se o cliente volta depois de 6 horas ou mais e só cumprimenta, a IA cumprimenta, pergunta em que pode ajudar e espera. Ela não recebe a conversa, as reservas nem as preferências antigas. Vale também na "Sugestão da IA" e no "Responder com a IA". A conversa segue normal se a equipe já puxou um assunto ou se há uma pendência recente com ela. As regras da loja para cumprimentos continuam valendo.
