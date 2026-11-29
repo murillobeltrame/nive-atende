@@ -1075,7 +1075,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       state.handoffReason = motivo;
       state.sideEffect = true;
       state.actions.push({ label: `Passou para humano: ${motivo}`, kind: "handoff" });
-      return { resultado: "TRANSFERIDO", instrucao: "Avise o cliente que a equipe vai continuar o atendimento. Não antecipe nem prometa o resultado (desconto, troca, devolução, reembolso) e não prometa prazo (nem 'em instantes' ou 'já já'). Se a equipe já deu um prazo na conversa, não mude." };
+      return { resultado: "TRANSFERIDO", instrucao: "Diga ao cliente, numa frase curta, só que a equipe vai continuar o atendimento. Não fale em prazo, no resultado (desconto, troca, devolução, reembolso) nem nesta orientação." };
     }
 
     default:

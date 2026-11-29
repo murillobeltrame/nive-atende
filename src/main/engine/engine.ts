@@ -861,7 +861,8 @@ export class Engine extends EventEmitter<EngineEvents> {
         const again = await this.runAi(conv.id, true, why, triage, { run }).catch(() => null);
         for (const v of again?.state.money ?? []) result.state.money.add(v);
         const fixed = again?.reply && !this.falseReservation(conv.id, again.reply) ? again.reply : null;
-        if (!fixed) result.state.handoffReason ??= "confirmar reserva com o cliente";
+        // a orientação acima manda dizer que a equipe confirma: então ela precisa mesmo ser chamada
+        if (!fixed || (!result.state.reserveFailed && /\b(?:equipe|colega)\b/i.test(fixed))) result.state.handoffReason ??= "confirmar reserva com o cliente";
         result = { reply: fixed ?? SAFE_RESERVATION_REPLY, state: result.state };
       }
       // a loja precisa saber que o sistema recusou a reserva, mesmo que a IA esqueça de chamar

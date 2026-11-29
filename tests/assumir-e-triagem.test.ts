@@ -1,7 +1,7 @@
 // Quem começou a responder está no controle; e a IA lê a conversa antes de qualquer envio.
 import { describe, expect, it } from "vitest";
 import { checkBeforeSending } from "../src/main/ai/triage";
-import { chasesTeam, mustReply, promisesAction } from "../src/main/engine/team";
+import { chasesTeam, mustReply, promisesAction, promisesTeam } from "../src/main/engine/team";
 import { FakeAi, inbound, reply, setup, toolCall } from "./helpers";
 import type { AiChatResult } from "../src/main/ai/openai";
 
@@ -336,6 +336,25 @@ describe("não precisa responder", () => {
     [["529.982.247-25"], "Me manda o CPF."],
     [["já paguei"], "Combinado."],
   ])("precisa de resposta: %j", (current, last) => expect(mustReply(current, last)).not.toBeNull());
+});
+
+describe("prometeu a equipe, a equipe é chamada", () => {
+  it("texto refeito depois de uma confirmação falsa de reserva sempre abre a pendência", async () => {
+    const t = setup();
+    t.ai.script(reply("Separei o P pra você!"), reply("Temos o P; com a equipe eu confirmo a separação."));
+    await t.engine.handleInbound(inbound(PHONE, "troca o M pelo P"));
+    await t.clock.advance(3000);
+    expect(texts(t)).toEqual(["Temos o P; com a equipe eu confirmo a separação."]);
+    expect(t.store.getConversation(JID)).toMatchObject({ state: "precisa_humano", handoffReason: "confirmar reserva com o cliente" });
+  });
+
+  it.each([
+    ["a equipe vai confirmar a separação com você.", true],
+    ["A equipe vai verificar e te responde.", true],
+    ["Os colegas da loja atendem até as 19h.", false],
+    ["Quer que a equipe confirme?", false],
+    ["Se precisar, a equipe vai confirmar com você.", false],
+  ])("%s → %s", (text, expected) => expect(promisesTeam(text)).toBe(expected));
 });
 
 describe("cliente cobra o retorno da equipe", () => {

@@ -28,7 +28,7 @@ const TEAM_RES = [
   new RegExp(String.raw`\bpreciso que\s+(?:\S+\s+)?${TEAM}`, "i"),
   // "a equipe já está vendo", "um colega vai continuar", "a equipe já continua com você"
   new RegExp(
-    String.raw`${TEAM}[^.!?\n]*(?:(?:est[áa]|t[áa])\s+(?:vendo|acompanhando|verificando)|\bvai\s+(?:continuar|te\s|ver\b)|\sj[áa]\s+continuam?\b|\bresponde\s+em\s+breve)`,
+    String.raw`${TEAM}[^.!?\n]*(?:(?:est[áa]|t[áa])\s+(?:vendo|acompanhando|verificando)|\b(?:vai|v[ãa]o)\s+(?:te\s|(?:\S+\s+)?(?:continuar|ver|confirmar|verificar|conferir|avaliar|responder|retornar|avisar|separar|resolver)\b)|\sj[áa]\s+continuam?\b|\bresponde\s+em\s+breve)`,
     "i",
   ),
 ];
