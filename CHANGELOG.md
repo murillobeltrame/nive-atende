@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## v0.11.0 — 2026-11-29
+
+- **Criar rascunho no Nive ERP:** quando a IA tenta reservar e não consegue porque a loja exige cadastro, a quantidade passa do limite por pedido ou o ERP recusa, o pedido fica pronto para a equipe. O botão **Criar rascunho** aparece na conversa dentro do ERP e no aviso "Aguardando ação", para quem pode usar o PDV. Ele cria o rascunho e abre o PDV com o cliente encontrado, os produtos e as quantidades.
+- **Cliente encontrado pelo ERP:** ele procura pelo telefone, depois pelo mesmo nome e por nome parecido. Se achar pelo nome, pede para conferir. Se houver mais de um possível, a escolha é sua. Se não achar nenhum, o rascunho abre sem cliente.
+- **A quantidade que o cliente pediu:** se ele já disse "quero 3", a IA é orientada a usar 3 sem perguntar de novo.
+- **Só até o disponível:** o programa não reserva mais do que o estoque disponível. Se o cliente pedir mais, a IA é orientada a dizer quantos há e perguntar se ele quer essa quantidade. Ao criar o rascunho, o ERP confere o estoque de novo, reduz a quantidade se precisar e avisa. Produto esgotado fica de fora e, se nada estiver disponível, o rascunho não é criado.
+- **Sem rascunho repetido:** só uma tela cria o rascunho por vez. Depois, o botão da conversa vira **Abrir rascunho**. O pedido vale por 48 horas e fica guardado neste computador. Ele sai se a IA registrar a desistência do cliente antes de o rascunho ser criado.
+- **Falta de cadastro sempre chama a equipe:** se a IA tentar reservar e a loja exigir cadastro, o programa chama a equipe mesmo que a IA esqueça. O aviso mostra os produtos e as quantidades. Pedidos feitos antes desta versão não ganham o botão.
+
 ## v0.10.0 — 2026-11-29
 
 - **Apelido pesquisado na web:** quando o cliente pede "o perfume da abelhinha" ou "o do frasco dourado" e a loja ainda não tem esse apelido, a IA pode pesquisar qual é o produto antes de responder. Se o programa reconhecer o pedido por apelido e ela for responder sem pesquisar, ele segura a resposta e pede a pesquisa, uma vez. A web só sugere o nome: produto, preço e estoque vêm do Nive ERP. Sem confirmação, a IA é orientada a pedir a marca ou uma foto.
