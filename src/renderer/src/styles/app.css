@@ -548,6 +548,12 @@ svg {
   flex-direction: column;
   gap: var(--sp-3);
 }
+.conv-list-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+}
 .conv-list-title {
   font-size: var(--fs-xl);
   font-weight: 700;
@@ -3231,4 +3237,14 @@ td .sub {
 .rule-text b {
   font-size: 13.5px;
   font-weight: 600;
+}
+
+/* apagar todas as conversas */
+.delete-all-kept {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.delete-all-actions {
+  justify-content: flex-end;
+  margin-top: var(--sp-4);
 }

@@ -262,19 +262,39 @@ export class Store {
 
   /** Apaga a conversa do app: mensagens, mídias e anotações internas. As reservas ficam (são registro da loja). */
   deleteConversation(id: string): void {
-    const run = this.db.prepare.bind(this.db);
+    this.deleteConversations([id]);
+  }
+
+  /** Todas, sem o limite da lista da tela. */
+  listConversationIds(): string[] {
+    return (this.db.prepare("SELECT id FROM conversations").all() as Row[]).map((r) => str(r.id));
+  }
+
+  /** Conversas com reserva ainda valendo ou esperando a loja. */
+  conversationsWithOpenReservation(): Set<string> {
+    const rows = this.db.prepare("SELECT DISTINCT conversation_id FROM reservations WHERE status IN ('created', 'pending_approval')").all() as Row[];
+    return new Set(rows.map((r) => str(r.conversation_id)));
+  }
+
+  /** Apaga todas ou nenhuma: se uma falhar, nada muda. */
+  deleteConversations(ids: string[]): void {
     this.db.exec("BEGIN");
     try {
-      run("DELETE FROM media WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)").run(id);
-      run("DELETE FROM messages WHERE conversation_id = ?").run(id);
-      run("DELETE FROM identity_sessions WHERE conversation_id = ?").run(id);
-      for (const k of ["personal", "personalNotice", "offered", "followup", "avatar"]) run("DELETE FROM kv WHERE key = ?").run(`${k}:${id}`);
-      run("DELETE FROM conversations WHERE id = ?").run(id);
+      for (const id of ids) this.deleteConversationRows(id);
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  private deleteConversationRows(id: string): void {
+    const run = this.db.prepare.bind(this.db);
+    run("DELETE FROM media WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)").run(id);
+    run("DELETE FROM messages WHERE conversation_id = ?").run(id);
+    run("DELETE FROM identity_sessions WHERE conversation_id = ?").run(id);
+    for (const k of ["personal", "personalNotice", "offered", "followup", "avatar", "handoffAt", "openRules"]) run("DELETE FROM kv WHERE key = ?").run(`${k}:${id}`);
+    run("DELETE FROM conversations WHERE id = ?").run(id);
   }
 
   getConversation(id: string): Conversation | null {

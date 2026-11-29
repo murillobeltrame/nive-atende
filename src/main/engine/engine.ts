@@ -1909,12 +1909,38 @@ export class Engine extends EventEmitter<EngineEvents> {
   /** Apaga a conversa do app (não apaga no celular). Se o cliente escrever de novo, começa uma conversa nova. */
   deleteConversation(conversationId: string): void {
     if (this.running.has(conversationId)) throw new Error("A IA está respondendo esta conversa agora. Tente de novo em alguns segundos.");
-    this.cancelSchedule(conversationId);
-    this.typingUntil.delete(conversationId);
-    this.stopTyping(conversationId);
-    this.checkedRules.delete(conversationId);
-    this.deps.store.deleteConversation(conversationId);
-    this.emit("conversationDeleted", conversationId);
+    this.deleteMany([conversationId]);
+  }
+
+  /**
+   * Apaga todas as conversas do app (não apaga no celular). Ficam as que têm reserva em aberto: o cliente
+   * ainda pode precisar ser avisado sobre ela.
+   */
+  deleteAllConversations(): { deleted: number; kept: number } {
+    const store = this.deps.store;
+    const open = store.conversationsWithOpenReservation();
+    const all = store.listConversationIds();
+    const ids = all.filter((id) => !open.has(id));
+    if (this.inFlightCount > 0 || ids.some((id) => this.running.has(id)))
+      throw new Error("Há uma resposta sendo preparada ou enviada agora. Nada foi apagado. Tente de novo em alguns segundos.");
+    this.deleteMany(ids);
+    return { deleted: ids.length, kept: all.length - ids.length };
+  }
+
+  private deleteMany(ids: string[]): void {
+    this.deps.store.deleteConversations(ids);
+    for (const id of ids) {
+      this.cancelSchedule(id);
+      this.typingUntil.delete(id);
+      this.stopTyping(id);
+      this.rerun.delete(id);
+      this.regenerations.delete(id);
+      this.returnedAt.delete(id);
+      this.checkedRules.delete(id);
+      // uma mensagem automática que ainda está em conferência não pode sair depois
+      this.bumpEpoch(id);
+    }
+    for (const id of ids) this.emit("conversationDeleted", id);
   }
 
   /** O cliente (ou o celular da loja) apagou uma mensagem para todos. */

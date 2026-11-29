@@ -393,6 +393,8 @@ engine.on("typing", (t) => {
 engine.on("conversationDeleted", (id) => {
   send(EVENTS.conversationDeleted, id);
   refreshTray();
+  // encerra no ERP o aviso da conversa apagada
+  void actionAlerts.sync();
 });
 engine.on("conversation", (c) => {
   send(EVENTS.conversation, c);
@@ -771,6 +773,12 @@ const handlers: { [K in RpcMethod]: (...args: Parameters<NiveAtendeApi[K]>) => R
   deleteConversation: async (conversationId) => {
     engine.deleteConversation(conversationId);
     log("conversas", "info", "conversa apagada pelo lojista", conversationId);
+  },
+  deleteAllConversations: () => {
+    const r = engine.deleteAllConversations();
+    monitor.publish();
+    log("conversas", "info", `conversas apagadas pelo lojista: ${r.deleted}; mantidas por reserva em aberto: ${r.kept}`);
+    return r;
   },
   getAvatar: (conversationId) => getAvatar(conversationId),
   saveContact: async (conversationId, name, saveToPhone) => {

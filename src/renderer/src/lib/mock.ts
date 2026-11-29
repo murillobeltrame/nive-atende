@@ -734,6 +734,13 @@ export function createMockApi(): NiveAtendeApi {
       for (let j = messages.length - 1; j >= 0; j--) if (messages[j]!.conversationId === conversationId) messages.splice(j, 1);
       ev.conversationDeleted.emit(conversationId);
     },
+    async deleteAllConversations() {
+      await delay(300);
+      const open = new Set(reservations.filter((r) => r.status === "created" || r.status === "pending_approval").map((r) => r.conversationId));
+      const ids = conversations.map((c) => c.id).filter((id) => !open.has(id));
+      for (const id of ids) await this.deleteConversation(id);
+      return { deleted: ids.length, kept: conversations.length };
+    },
     async cancelReservation(id) {
       const r = reservations.find((x) => x.id === id)!;
       r.status = "cancelled";

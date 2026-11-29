@@ -77,6 +77,8 @@ export interface NiveAtendeApi {
   deleteMessage(messageId: string): Promise<ChatMessage>;
   /** Apaga a conversa do app (mensagens e mídias). Não apaga no celular. */
   deleteConversation(conversationId: string): Promise<void>;
+  /** Apaga todas as conversas do app, menos as que têm reserva em aberto (kept). Não apaga no celular. */
+  deleteAllConversations(): Promise<{ deleted: number; kept: number }>;
   takeOver(conversationId: string): Promise<Conversation>;
   returnToAi(conversationId: string): Promise<Conversation>;
   suggestReply(conversationId: string): Promise<string>;
@@ -193,6 +195,7 @@ export const RPC_METHODS = [
   "resendSticker",
   "deleteMessage",
   "deleteConversation",
+  "deleteAllConversations",
   "takeOver",
   "returnToAi",
   "suggestReply",

@@ -1,6 +1,6 @@
 // 0.3.2: "digitando…" do cliente no app e apagar conversa.
 import { describe, expect, it } from "vitest";
-import { inbound, reply, setup } from "./helpers";
+import { inbound, reply, setup, toolCall } from "./helpers";
 import { parseWebhook } from "../src/main/evolution/parse";
 
 const PHONE = "5521966665555";
@@ -52,5 +52,81 @@ describe("apagar conversa", () => {
     t.engine.deleteConversation(JID);
     await t.clock.advance(30_000);
     expect(t.wa.sent).toHaveLength(0);
+  });
+});
+
+describe("apagar todas as conversas", () => {
+  const A = "5521911110001";
+  const B = "5521911110002";
+  const jid = (p: string) => `${p}@s.whatsapp.net`;
+
+  it("apaga tudo, inclusive além das 300 da lista, e mantém ajustes e quem pediu para não receber avisos", async () => {
+    const t = setup();
+    for (let i = 0; i < 320; i++) t.store.ensureConversation(`antiga${i}@s.whatsapp.net`, "", `Antiga ${i}`);
+    await t.engine.handleInbound(inbound(A, "oi"));
+    await t.clock.advance(2000);
+    t.engine.setAutoMessages(jid(A), false);
+    t.engine.handoff(jid(A), "teste");
+    t.store.setKv("settings", { personality: { storeName: "Loja" } });
+    const msg = t.store.listMessages(jid(A))[0]!;
+    t.store.saveMedia(msg.id, "image/png", Buffer.from("x"));
+    const deleted: string[] = [];
+    t.engine.on("conversationDeleted", (id) => deleted.push(id));
+
+    expect(t.engine.deleteAllConversations()).toEqual({ deleted: 321, kept: 0 });
+    expect(deleted).toHaveLength(321);
+    expect(t.store.listConversationIds()).toEqual([]);
+    expect(t.store.listMessages(jid(A))).toEqual([]);
+    expect(t.store.getMedia(msg.id)).toBeNull();
+    expect(t.store.getKv(`handoffAt:${jid(A)}`)).toBeNull();
+    expect(t.engine.autoMessagesOff(jid(A))).toBe(true);
+    expect(t.store.getKv("settings")).toEqual({ personality: { storeName: "Loja" } });
+    expect(t.engine.deleteAllConversations()).toEqual({ deleted: 0, kept: 0 });
+  });
+
+  it("mantém a conversa com reserva em aberto; encerrada a reserva, apaga", async () => {
+    const t = setup();
+    t.ai.script(toolCall("reservar_produto", { produto_id: "p-bolsa", variacao_id: "v-bolsa", quantidade: 1, nome_cliente: "Pedro Alves" }), reply("Separado!"));
+    await t.engine.handleInbound(inbound(A, "separa a bolsa"));
+    await t.clock.advance(2000);
+    await t.engine.handleInbound(inbound(B, "oi"));
+    await t.clock.advance(2000);
+    const before = t.store.listMessages(jid(A)).length;
+    expect(t.engine.deleteAllConversations()).toEqual({ deleted: 1, kept: 1 });
+    expect(t.store.listMessages(jid(A))).toHaveLength(before);
+    t.store.updateReservation(t.store.listReservations()[0]!.id, { status: "completed" });
+    expect(t.engine.deleteAllConversations()).toEqual({ deleted: 1, kept: 0 });
+    expect(t.store.listReservations()).toHaveLength(1);
+  });
+
+  it("com a IA respondendo alguém, não apaga nenhuma", async () => {
+    const t = setup();
+    await t.engine.handleInbound(inbound(B, "oi"));
+    await t.clock.advance(2000);
+    let error = "";
+    t.ai.script(() => {
+      try {
+        t.engine.deleteAllConversations();
+      } catch (e) {
+        error = (e as Error).message;
+      }
+      return reply("Oi!");
+    });
+    await t.engine.handleInbound(inbound(A, "oi"));
+    await t.clock.advance(2000);
+    expect(error).toContain("Nada foi apagado");
+    expect(t.store.listConversationIds()).toHaveLength(2);
+  });
+
+  it("cancela respostas agendadas e o cliente que volta começa do zero", async () => {
+    const t = setup();
+    await t.engine.handleInbound(inbound(A, "oi"));
+    t.engine.deleteAllConversations();
+    await t.clock.advance(30_000);
+    expect(t.wa.sent).toHaveLength(0);
+    t.ai.script(reply("Olá!"));
+    await t.engine.handleInbound(inbound(A, "voltei"));
+    await t.clock.advance(2000);
+    expect(t.store.listMessages(jid(A)).map((m) => m.text)).toEqual(["voltei", "Olá!"]);
   });
 });

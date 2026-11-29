@@ -24,6 +24,7 @@ import {
 } from "../components/Icons";
 import { MessageBubble, groupKey } from "../components/MessageBubble";
 import { StateTag } from "../components/Tag";
+import { Modal } from "../components/Modal";
 import { api } from "../lib/api";
 import { auxLine, conversationName, formatPhone, listTime, usd } from "../lib/format";
 
@@ -318,6 +319,74 @@ function DeleteConversation({ c }: { c: Conversation }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Lixeira no topo da lista: apaga todas as conversas do app, com confirmação. */
+function DeleteAllConversations({ onDone }: { onDone: () => void }) {
+  const [step, setStep] = useState<"idle" | "confirm" | "busy" | "done">("idle");
+  const [kept, setKept] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const close = useCallback(() => setStep((s) => (s === "busy" ? s : "idle")), []);
+  const run = async () => {
+    setStep("busy");
+    setError(null);
+    try {
+      const r = await api.deleteAllConversations();
+      onDone();
+      setKept(r.kept);
+      setStep(r.kept ? "done" : "idle");
+    } catch (e) {
+      setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Não foi possível apagar.");
+      setStep("confirm");
+    }
+  };
+  return (
+    <>
+      <button
+        className="icon-btn"
+        title="Apagar todas as conversas"
+        aria-label="Apagar todas as conversas"
+        onClick={() => {
+          setError(null);
+          setStep("confirm");
+        }}
+      >
+        <IconTrash size={18} />
+      </button>
+      {step === "done" && (
+        <Modal title="Conversas apagadas" onClose={close}>
+          <p>{kept === 1 ? "1 conversa foi mantida porque tem" : `${kept} conversas foram mantidas porque têm`} reserva em aberto.</p>
+          <div className="btn-row delete-all-actions">
+            <button className="btn primary" onClick={close}>
+              Entendi
+            </button>
+          </div>
+        </Modal>
+      )}
+      {(step === "confirm" || step === "busy") && (
+        <Modal title="Apagar todas as conversas?" onClose={close}>
+          <p>
+            As mensagens, fotos e áudios somem deste programa e <b>não dá para desfazer</b>. No WhatsApp do celular, tudo continua.
+          </p>
+          <p>Se o cliente escrever de novo, a IA volta a atender, mesmo que alguém da equipe tivesse assumido a conversa.</p>
+          <p className="delete-all-kept">Ficam: conversas com reserva em aberto, reservas, regras, ajustes e preferências dos clientes.</p>
+          {error && (
+            <p className="feedback fail" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="btn-row delete-all-actions">
+            <button className="btn" onClick={close} disabled={step === "busy"}>
+              Cancelar
+            </button>
+            <button className="btn danger-solid" onClick={() => void run()} disabled={step === "busy"}>
+              {step === "busy" ? "Apagando…" : "Apagar todas"}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -826,7 +895,10 @@ export function ConversationsPage({
     <div className="inbox">
       <div className="conv-list">
         <div className="conv-list-head">
-          <h1 className="conv-list-title">Conversas</h1>
+          <div className="conv-list-top">
+            <h1 className="conv-list-title">Conversas</h1>
+            {(items.length > 0 || q || filter !== "todas") && <DeleteAllConversations onDone={() => void reload()} />}
+          </div>
           <label className="search">
             <IconSearch size={16} />
             <span className="sr-only">Buscar conversa</span>
