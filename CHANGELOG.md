@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## v0.9.0 — 2026-11-29
+
+- **"Bom dia" não traz assunto antigo:** se o cliente volta depois de 6 horas ou mais e só cumprimenta, a IA cumprimenta, pergunta em que pode ajudar e espera. Ela não recebe a conversa, as reservas nem as preferências antigas. Vale também na "Sugestão da IA" e no "Responder com a IA". A conversa segue normal se a equipe já puxou um assunto ou se há uma pendência recente com ela. As regras da loja para cumprimentos continuam valendo.
+- **O cliente escolhe o assunto:** quando ele diz o que quer, a conversa antiga serve só de referência, com as datas. A IA é orientada a não retomar oferta, pergunta ou promessa antiga por conta própria.
+- **Vendas conferidas no Nive ERP:** quando o cliente volta com um pedido, a IA vê se os produtos já conversados têm venda finalizada, em aberto, cancelada ou devolvida. Isso vale para clientes identificados, com a consulta de contas ligada, e as outras compras não são mostradas à IA. Se não der para conferir, ela é orientada a não dizer se o cliente comprou.
+- **Menos mensagens desnecessárias:** a IA não retoma a conversa parada de quem só cumprimentou, nem quando encontra no ERP a venda finalizada do produto conversado. Com "só assuntos da loja" ligado, ela é orientada a não tratar uma mensagem pessoal como atendimento só por causa de uma compra antiga.
+- **Só 1 disponível, sem perguntar a quantidade:** a busca avisa a IA quando só há 1 unidade disponível. Se ainda assim ela perguntar a quantidade e o programa reconhecer o produto, ele confere o estoque e pede para a IA refazer a resposta uma vez. Isso usa um pouco de crédito da IA.
+
 ## v0.8.0 — 2026-11-29
 
 - **Apagar todas as conversas:** a lixeira no topo da lista de Conversas apaga, de uma vez, as mensagens, fotos e áudios guardados no programa, inclusive de conversas que não aparecem na lista. Ela pede confirmação e não dá para desfazer. No WhatsApp do celular, tudo continua.
