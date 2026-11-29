@@ -9,7 +9,7 @@
  * Mídia vai em partes nos dois sentidos, porque o ERP aceita até 2 MB por requisição.
  */
 import { isImageSticker, stickerId, type StickerData, type StickerList } from "./stickers";
-import type { ChatMessage, Conversation, ConversationFilter } from "../shared/types";
+import type { ChatMessage, Conversation, ConversationFilter, DraftRequest } from "../shared/types";
 
 export const MAX_MESSAGES = 150;
 /** Mídia acima disso não cabe no limite de 2 MB do ERP (base64 cresce ~33%). */
@@ -65,6 +65,10 @@ export interface ErpBridgeDeps {
   };
   takeOver(id: string, author: string): Conversation;
   returnToAi(id: string): Conversation;
+  /** O que o cliente pediu e ficou com a equipe (botão "Criar rascunho"). */
+  draftRequest(id: string): DraftRequest | null;
+  startDraft(id: string, requestId: string, token: string): DraftRequest;
+  finishDraft(id: string, requestId: string, token: string, saleId: string | null): void;
   log(level: "info" | "warn", msg: string, err?: unknown): void;
 }
 
@@ -150,7 +154,12 @@ async function avatars(deps: ErpBridgeDeps, ids: string[]): Promise<Record<strin
 /** Atende um pedido do ERP. Só os métodos desta lista; qualquer outro é recusado. */
 export async function handleBridgeRequest(deps: ErpBridgeDeps, req: BridgeRequest): Promise<unknown> {
   const [a, b, c, d] = req.args;
-  const withTyping = (conv: Conversation) => ({ ...conv, typing: deps.typing(conv.id) });
+  const withTyping = (conv: Conversation) => ({
+    ...conv,
+    typing: deps.typing(conv.id),
+    // com a IA atendendo, ela ainda pode resolver sozinha
+    draftRequest: conv.state === "precisa_humano" || conv.state === "humano" ? deps.draftRequest(conv.id) : null,
+  });
   switch (req.method) {
     case "listConversations": {
       const filter = FILTERS.includes(a as ConversationFilter) ? (a as ConversationFilter) : "todas";
@@ -185,6 +194,11 @@ export async function handleBridgeRequest(deps: ErpBridgeDeps, req: BridgeReques
       return deps.takeOver(str(a), person(b));
     case "returnToAi":
       return deps.returnToAi(str(a));
+    case "startDraft":
+      return deps.startDraft(str(a), str(b), str(c));
+    case "finishDraft":
+      deps.finishDraft(str(a), str(b), str(c), str(d) || null);
+      return null;
     case "uploadPart":
       return uploads.put(str(a), Number(b), Number(c), str(d));
     case "sendMedia": {

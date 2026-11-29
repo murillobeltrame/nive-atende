@@ -119,6 +119,25 @@ export interface Conversation {
   costUsd: number;
 }
 
+/** Item que o cliente pediu para separar e ficou com a equipe. */
+export interface DraftRequestItem {
+  productId: string;
+  variantId: string;
+  description: string;
+  variantLabel: string;
+  quantity: number;
+}
+
+/** Pedido que o Nive ERP transforma em rascunho com um clique. */
+export interface DraftRequest {
+  id: string;
+  at: number;
+  customerName: string | null;
+  items: DraftRequestItem[];
+  /** Rascunho já criado no ERP. */
+  saleId: string | null;
+}
+
 export type ConversationFilter = "todas" | "precisa" | "ia" | "humano";
 
 export type ReservationStatus = "pending_approval" | "created" | "failed" | "rejected" | "expired" | "completed" | "removed" | "cancelled";

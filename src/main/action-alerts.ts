@@ -12,6 +12,7 @@ import type { NiveApi } from "./nive/client";
 import type { Store } from "./store/db";
 import type { ActionAlarm } from "../shared/types";
 import { prettyName } from "../shared/format";
+import { getDraftRequest } from "./engine/draft-request";
 import { openRules } from "./engine/open-rules";
 
 export const ACTION_ALERT_SOURCE = "nive_atende";
@@ -20,7 +21,7 @@ export const LOCAL_ALARM_AFTER_MS = 60_000;
 
 type Wanted = ActionAlarm & { saleId: string | null; linkUrl?: string | null };
 
-type Sent = { title: string; message: string; since: number };
+type Sent = { title: string; message: string; since: number; link?: string | null };
 
 const KV_SENT = "actionAlerts:sent";
 const KV_DISMISSED = "actionAlerts:dismissed";
@@ -49,14 +50,16 @@ export class ActionAlertSync {
       // o ERP só manda push quando o aviso abre: regra que vale numa pendência já aberta vira um aviso novo,
       // no lugar do anterior
       const rule = openRules(store, c).at;
+      const draft = getDraftRequest(store, c.id, this.deps.now());
+      const items = draft?.items.map((i) => `${i.quantity}× ${prettyName(i.description)}${i.variantLabel && i.variantLabel !== "Único" ? ` (${i.variantLabel})` : ""}`).join(", ");
       out.push({
         ref: rule === null ? `conv:${c.id}` : `conv:${c.id}:regra:${rule}`,
         kind: "handoff",
         conversationId: c.id,
         title: rule === null ? "Cliente aguardando alguém da loja" : "Regra da loja: cliente precisa de você",
-        message: `${name}${c.handoffReason ? ` · ${c.handoffReason}` : ""}`.slice(0, 600),
+        message: `${name}${items ? ` · ${items}` : ""}${c.handoffReason ? ` · ${c.handoffReason}` : ""}`.slice(0, 600),
         // abre a conversa na tela "Conversas do WhatsApp" do ERP (buscada aqui, no computador da loja)
-        linkUrl: `/nive-atende?c=${encodeURIComponent(c.id)}`,
+        linkUrl: `/nive-atende?c=${encodeURIComponent(c.id)}${draft && !draft.saleId ? "&rascunho=1" : ""}`,
         saleId: null,
       });
     }
@@ -121,13 +124,13 @@ export class ActionAlertSync {
     // abre (ou atualiza o texto) do que precisa de ação
     for (const w of wanted) {
       const prev = sent[w.ref];
-      if (prev && prev.title === w.title && prev.message === w.message) continue;
+      if (prev && prev.title === w.title && prev.message === w.message && (prev.link ?? null) === (w.linkUrl ?? null)) continue;
       try {
         const ok = nive.upsertActionAlert
           ? await nive.upsertActionAlert({ source: ACTION_ALERT_SOURCE, externalRef: w.ref, kind: w.kind, title: w.title, message: w.message, saleId: w.saleId, linkUrl: w.linkUrl ?? null })
           : false;
         if (!ok) erpOk = false;
-        sent[w.ref] = { title: w.title, message: w.message, since: prev?.since ?? now() };
+        sent[w.ref] = { title: w.title, message: w.message, link: w.linkUrl ?? null, since: prev?.since ?? now() };
       } catch (e) {
         erpOk = false;
         sent[w.ref] = { title: w.title, message: w.message, since: prev?.since ?? now() };

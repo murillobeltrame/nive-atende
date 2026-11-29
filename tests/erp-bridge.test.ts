@@ -36,6 +36,9 @@ function deps(over: Partial<ErpBridgeDeps> = {}): ErpBridgeDeps & { responses: u
     sendText: vi.fn(async (id, text, author) => ({ id: "out", conversationId: id, text, author }) as unknown as ChatMessage),
     takeOver: vi.fn((id) => ({ id, state: "humano" }) as Conversation),
     returnToAi: vi.fn((id) => ({ id, state: "ia" }) as Conversation),
+    draftRequest: vi.fn(() => null),
+    startDraft: vi.fn((_c, id) => ({ id, at: 1, customerName: null, items: [], saleId: null })),
+    finishDraft: vi.fn(),
     log: vi.fn(),
     ...over,
   };
@@ -82,7 +85,7 @@ describe("ponte com o Nive ERP", () => {
     bridge.stop();
     expect(wait).toBe(1000);
     expect(d.responses).toEqual([
-      { id: "r1", ok: true, data: { id: "c1", typing: null } },
+      { id: "r1", ok: true, data: { id: "c1", typing: null, draftRequest: null } },
       { id: "r2", ok: false, error: "Mensagem vazia" },
     ]);
   });

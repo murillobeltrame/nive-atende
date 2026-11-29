@@ -1,6 +1,7 @@
 // Processo principal do Electron: janela, ícone na bandeja, IPC e ligação entre os serviços.
 import { StickerBox } from "./stickers";
 import { ErpBridge } from "./erp-bridge";
+import { finishDraftRequest, getDraftRequest, startDraftRequest } from "./engine/draft-request";
 import { ActionAlertSync } from "./action-alerts";
 import { Simulator } from "./simulator";
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray } from "electron";
@@ -868,6 +869,12 @@ const erpBridge = new ErpBridge({
   suggestReply: (id) => engine.suggestReply(id),
   takeOver: (id, author) => engine.takeOver(id, author),
   returnToAi: (id) => engine.returnToAi(id),
+  draftRequest: (id) => getDraftRequest(store, id, Date.now()),
+  startDraft: (id, requestId, token) => startDraftRequest(store, id, requestId, token, Date.now()),
+  finishDraft: (id, requestId, token, saleId) => {
+    finishDraftRequest(store, id, requestId, token, saleId, Date.now());
+    void actionAlerts.sync(); // o aviso do ERP deixa de oferecer o botão
+  },
   log: (level, msg, err) => log("app", level, msg, err),
 });
 

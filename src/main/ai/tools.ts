@@ -1,5 +1,5 @@
 // Ferramentas que a IA pode chamar. Cada uma é executada pelo código, com as regras de segurança aqui.
-import type { AppSettings, Reservation } from "../../shared/types";
+import type { AppSettings, DraftRequestItem, Reservation } from "../../shared/types";
 import type { NiveApi, NiveProduct, NivePromotion } from "../nive/client";
 import type { IdentityService } from "../engine/identity";
 import type { Store } from "../store/db";
@@ -337,6 +337,12 @@ export interface ToolContext {
   cancelReservation?: (id: string) => Promise<Reservation>;
   /** Liga/desliga lembretes e avisos automáticos para este cliente. */
   setAutoMessages?: (on: boolean) => unknown;
+  /** Guarda o que o cliente pediu e a equipe vai finalizar (botão "Criar rascunho" do ERP). */
+  requestDraft?: (item: DraftRequestItem, customerName: string | null) => void;
+  /** A reserva saiu pelo caminho normal: tira o item do pedido da equipe. */
+  draftItemDone?: (variantId: string) => void;
+  /** O cliente desistiu do que estava com a equipe. Devolve true se havia algo. */
+  dropDraft?: () => boolean;
   /** Cria a reserva (rascunho no ERP ou pendente de aprovação). */
   reserve: (input: {
     product: NiveProduct;
@@ -790,14 +796,6 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       const variantId = str(args.variacao_id);
       const quantity = Math.floor(Number(args.quantidade));
       if (!Number.isFinite(quantity) || quantity < 1) return { erro: "Quantidade inválida" };
-      if (quantity > ctx.settings.reservation.maxQtyPerOrder) {
-        state.needsTeam = true;
-        return {
-          resultado: "QUANTIDADE_ACIMA_DO_LIMITE",
-          limite: ctx.settings.reservation.maxQtyPerOrder,
-          instrucao: "Explique que por aqui dá para separar até esse limite. Se o cliente precisar de mais, use transferir_para_humano com o motivo 'quantidade acima do limite' e diga que a equipe confirma com ele.",
-        };
-      }
       // Sempre relê o produto no ERP: não confia em preço/estoque vindos da conversa.
       const product = await ctx.nive.getProduct(productId);
       const variant = product?.variants.find((v) => v.id === variantId);
@@ -817,11 +815,26 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       if (product.tracksStock) {
         const available = Math.floor(variant.stockQty - ctx.store.reservedQuantity(variant.id, ctx.now()));
         if (available < quantity) {
-          return { resultado: "SEM_ESTOQUE_SUFICIENTE", disponivel: Math.max(0, available), instrucao: "Informe a quantidade disponível e pergunte se quer reservar essa quantidade." };
+          return { resultado: "SEM_ESTOQUE_SUFICIENTE", disponivel: Math.max(0, available), instrucao: "Informe a quantidade disponível e pergunte se quer reservar essa quantidade. Se for 0, diga que acabou. Nunca prometa mais do que o disponível." };
         }
       }
       const verified = ctx.identity.verifiedCustomerId(ctx.conversationId);
       const givenName = verified ? null : cleanPersonName(str(args.nome_cliente));
+      // daqui em diante, se não der para reservar sozinho, a equipe recebe o produto e a quantidade prontos
+      const leaveToTeam = () =>
+        ctx.requestDraft?.(
+          { productId: product.id, variantId: variant.id, description: product.description, variantLabel: variant.label, quantity },
+          verified?.name ?? givenName,
+        );
+      if (quantity > ctx.settings.reservation.maxQtyPerOrder) {
+        state.needsTeam = true;
+        leaveToTeam();
+        return {
+          resultado: "QUANTIDADE_ACIMA_DO_LIMITE",
+          limite: ctx.settings.reservation.maxQtyPerOrder,
+          instrucao: "Explique que por aqui dá para separar até esse limite. Se o cliente precisar de mais, use transferir_para_humano com o motivo 'quantidade acima do limite' e diga que a equipe confirma com ele.",
+        };
+      }
       if (!verified && (!givenName || givenName.split(" ").length < 2)) {
         return {
           resultado: "PRECISA_NOME_COMPLETO",
@@ -829,6 +842,10 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         };
       }
       if (ctx.settings.reservation.requireCustomer && !verified) {
+        // a equipe é chamada mesmo que a IA esqueça
+        state.needsTeam = true;
+        state.handoffReason ??= "finalizar reserva (precisa cadastro)";
+        leaveToTeam();
         return {
           resultado: "PRECISA_CADASTRO",
           instrucao: "Diga que para reservar por aqui é preciso ter cadastro na loja e que alguém vai finalizar o atendimento.",
@@ -844,6 +861,8 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         customer: verified ? { id: verified.id, name: verified.name } : null,
         customerName: givenName,
       });
+      if (r.status === "failed") leaveToTeam();
+      else ctx.draftItemDone?.(variant.id);
       addMoney(state, product.priceCash, product.priceCash * quantity);
       const validade = new Date(r.expiresAt).toLocaleString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
       if (r.status === "created") {
@@ -1029,6 +1048,11 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
           quantidade: r.quantity,
           situacao: r.status === "pending_approval" ? "aguardando a loja aprovar" : "separada",
         }));
+      if (!ativas.length && ctx.dropDraft?.()) {
+        state.sideEffect = true;
+        state.actions.push({ label: "Cliente desistiu do pedido que estava com a equipe", kind: "info" });
+        return { resultado: "PEDIDO_CANCELADO", instrucao: "Confirme com naturalidade que o pedido não vai adiante, sem insistir." };
+      }
       if (!ativas.length) return { resultado: "SEM_RESERVAS_ATIVAS", instrucao: "Diga que não há nada separado no nome dele agora." };
       const id = str(args.reserva_id).trim();
       const todas = /^(todas|todos|tudo|all|\*)$/i.test(id);

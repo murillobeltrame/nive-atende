@@ -293,7 +293,7 @@ export class Store {
     run("DELETE FROM media WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)").run(id);
     run("DELETE FROM messages WHERE conversation_id = ?").run(id);
     run("DELETE FROM identity_sessions WHERE conversation_id = ?").run(id);
-    for (const k of ["personal", "personalNotice", "offered", "followup", "avatar", "handoffAt", "openRules"]) run("DELETE FROM kv WHERE key = ?").run(`${k}:${id}`);
+    for (const k of ["personal", "personalNotice", "offered", "followup", "avatar", "handoffAt", "openRules", "draftRequest", "nicknameFound", "nicknameAsked"]) run("DELETE FROM kv WHERE key = ?").run(`${k}:${id}`);
     run("DELETE FROM conversations WHERE id = ?").run(id);
   }
 

@@ -6,6 +6,7 @@ import { checkBeforeSending } from "../ai/triage";
 import { matchRules, rulesInstruction } from "../ai/rules";
 import { activeRules, RULE_REASON } from "../../shared/rules";
 import { openRules, saveOpenRules } from "./open-rules";
+import { addDraftRequestItem, clearDraftRequest, removeDraftRequestItem } from "./draft-request";
 import { messageText } from "../ai/openai";
 import {
   asksQuantity,
@@ -1940,6 +1941,13 @@ export class Engine extends EventEmitter<EngineEvents> {
             now: this.now,
             offered: this.getOffered(conversationId),
             searchNickname: (apelido, tipo) => this.searchNickname(conversationId, apelido, tipo),
+            requestDraft: (item, name) => !readOnly && addDraftRequestItem(store, conversationId, item, name, this.now()),
+            draftItemDone: (variantId) => !readOnly && removeDraftRequestItem(store, conversationId, variantId, this.now()),
+            dropDraft: () => {
+              const turn = this.currentTurn(conversationId);
+              const gaveUp = acceptsCancel(turn.current, turn.lastStore) || turn.current.some(asksToCancel);
+              return !readOnly && gaveUp && clearDraftRequest(store, conversationId, this.now());
+            },
             nicknameFound: (ids) => store.setKv(`nicknameFound:${conversationId}`, { at: this.now(), ids }),
             nicknameConfirmed: (apelido, product) => this.nicknameConfirmed(conversationId, apelido, product),
             addNote: (note) => !readOnly && this.addCustomerNote(conversationId, note),

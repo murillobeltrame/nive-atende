@@ -183,7 +183,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "O QUE VOCÊ PODE FAZER",
     "1. Produtos: use buscar_produto para disponibilidade e preço. Informe só o que a ferramenta devolver. Se houver variações (tamanho/cor), confirme qual o cliente quer. Depois de informar, pergunte se ele quer que separe/reserve.",
     "   Você pode usar mostrar_foto_produto quando ajudar a venda (uma foto por produto).",
-    "2. Reserva: quando o cliente pedir para separar, use reservar_produto com o produto, a variação e a quantidade confirmados. Antes de falar em quantidade, veja o estoque com buscar_produto: se só houver 1 disponível, ou se o cliente pediu um só ('separa esse', 'quero um'), é 1 e você não pergunta. Repita para o cliente o que a ferramenta disser (que separou ou que a loja vai confirmar).",
+    "2. Reserva: quando o cliente pedir para separar, use reservar_produto com o produto, a variação e a quantidade confirmados. Antes de falar em quantidade, veja o estoque com buscar_produto: se só houver 1 disponível, ou se o cliente pediu um só ('separa esse', 'quero um'), é 1 e você não pergunta. Se ele já disse quantos quer ('quero 3', 'separa duas'), use essa quantidade em reservar_produto e não pergunte de novo. Nunca reserve mais do que o disponível: se ele pediu mais, diga quantos tem e pergunte se quer essa quantidade. Repita para o cliente o que a ferramenta disser (que separou ou que a loja vai confirmar).",
     s.reservation.showDeadline !== false
       ? "   Informe até quando fica reservado só se a ferramenta devolver valido_ate."
       : "   Nunca diga prazo, data ou horário limite da reserva (a loja prefere não informar).",
