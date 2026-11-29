@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## v0.6.0 — 2026-11-28
+
+- **Começou a digitar, você assumiu:** na primeira letra, a IA para naquela conversa, e a resposta que ela estava preparando é cancelada, se ainda não estiver sendo enviada. Vale também ao anexar um arquivo, gravar um áudio ou usar a sugestão da IA, aqui ou no Nive ERP (com o ERP atualizado). Pelo celular, a IA para quando a sua mensagem é enviada, porque o WhatsApp não avisa que você está digitando.
+- **A IA só volta quando você quiser:** a pausa não termina mais sozinha. Para a IA voltar, clique em "Devolver para a IA" ou "Responder com a IA". **Isso vale também para quem responde pelo celular:** se ninguém devolver a conversa, a IA continua parada com aquele cliente. As conversas que já estavam com a equipe também ficam assim. A opção de minutos de pausa saiu dos Ajustes.
+- **Ao devolver, a IA lê a conversa antes:** se a última mensagem é da loja, ela não manda nada. Se o cliente ficou sem resposta nas últimas 24 horas, ela lê as mensagens recentes, inclusive as da equipe, e decide se precisa responder.
+- **Sem mensagem desnecessária:** depois de um "ok, obrigado", a IA pode não responder. Perguntas, pedidos e promessas em aberto, como "já vou separar", continuam precisando de resposta.
+- **Mensagens automáticas com conferência:** lembretes, avisos de chegada e de reserva, retomadas de conversa e a mensagem de fora do horário só saem depois que a IA confere se ainda fazem sentido. Cada conferência usa um pouco de crédito da IA. Se não der para avisar o cliente sobre uma reserva, a equipe é chamada ou, se alguém já assumiu, aparece um aviso na conversa.
+- **A equipe fica sabendo:** quando a equipe promete um retorno e o cliente cobra, a equipe é chamada. O mesmo acontece quando a IA diz que "a equipe vai confirmar". Ao chamar a equipe, a IA é orientada a não prometer prazo nem resultado, como reembolso.
+
 ## v0.5.1 — 2026-11-28
 
 - **Prometeu a equipe, a equipe é avisada:** quando a IA diz ao cliente que alguém da loja vai ver, a pendência é aberta, mesmo que ela esqueça de chamar. Dúvidas como estacionamento e embalagem para presente, que a IA não sabe responder, agora chegam à equipe.
