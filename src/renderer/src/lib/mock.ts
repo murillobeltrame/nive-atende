@@ -149,6 +149,7 @@ export function createMockApi(): NiveAtendeApi {
       storeName: "Loja Exemplo",
       tone: "proximo",
       emojis: false,
+      friendlySeller: true,
       signature: "",
       presentAsAssistant: false,
       context: "",

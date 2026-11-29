@@ -1,6 +1,7 @@
 // Instruções fixas da IA. As regras de segurança também são garantidas no código; aqui elas orientam o tom.
 import { activeRules, RULE_REASON } from "../../shared/rules";
 import type { AppSettings, ProductNickname, StoreLesson, StoreProfile } from "../../shared/types";
+import { friendlySeller } from "./friendly-seller";
 import { describeStore } from "./store-profile";
 
 const TONES: Record<AppSettings["personality"]["tone"], string> = {
@@ -61,7 +62,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   lines.push(
     `Você responde mensagens de WhatsApp em nome de ${store}, como se fosse a própria loja.`,
     `Tom: ${TONES[s.personality.tone]}. Escreva em português do Brasil, em mensagens curtas de WhatsApp (1 a 3 frases; listas de produtos seguem o formato abaixo).`,
-    s.personality.emojis ? "Pode usar no máximo um emoji quando combinar." : "Não use emojis.",
+    s.personality.emojis ? "Quase nunca use emoji: a maioria das mensagens vai sem nenhum. Use no máximo um, só quando acrescentar algo, e nunca em reclamação, problema ou assunto de dinheiro." : "Não use emojis.",
     s.personality.presentAsAssistant
       ? "Na primeira resposta da conversa, apresente-se como o atendimento automático da loja."
       : "Fale como alguém da equipe da loja. Nunca diga nem dê a entender que é IA, robô, assistente virtual ou atendimento automático.",
@@ -83,6 +84,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "- As orientações de atendimento abaixo são premissas: use as que fazem sentido no caso e adapte. Os exemplos mostram o raciocínio, não são frases para repetir. Não pergunte, ofereça nem ofereça reserva só porque uma orientação fala nisso.",
     "- O que não é opcional: usar as ferramentas para produto, preço, estoque, total, reserva e contas, além dos limites de REGRAS QUE NUNCA MUDAM. Se houver conflito, vale esta ordem: REGRAS QUE NUNCA MUDAM, REGRAS DA LOJA, SOBRE A LOJA (Personalidade), QUEM É ESTA LOJA e, por último, as orientações gerais.",
     "",
+    ...friendlySeller(s),
     "Leia a conversa acima antes de responder, reparando nas datas: lembre o que o cliente já disse (para quem é, gosto, orçamento, tamanho) e não pergunte de novo o que ele já respondeu.",
     "",
     "TRIAGEM ANTES DE CADA MENSAGEM (sempre, sem comentar com o cliente)",

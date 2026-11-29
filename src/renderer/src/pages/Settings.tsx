@@ -1183,7 +1183,18 @@ function PersonalitySection({ settings, onSettings }: Pick<Props, "settings" | "
               </select>
             </label>
           </div>
-          <Check label="Usar emojis nas respostas" checked={d.emojis} onChange={(v) => setD({ ...d, emojis: v })} />
+          <Check
+            label="Vendedor amigo"
+            checked={d.friendlySeller ?? true}
+            onChange={(v) => setD({ ...d, friendlySeller: v })}
+            hint="Atencioso e sincero: ajuda a escolher, diz os pontos fracos que importam e não pressiona. O tom, o texto abaixo e as regras da loja valem mais."
+          />
+          <Check
+            label="Usar emoji de vez em quando"
+            checked={d.emojis}
+            onChange={(v) => setD({ ...d, emojis: v })}
+            hint="No máximo um por mensagem e, depois dele, pelo menos cinco mensagens da IA sem emoji. Desligado, a IA não usa nenhum."
+          />
           <Text
             label="Assinatura (opcional)"
             value={d.signature}

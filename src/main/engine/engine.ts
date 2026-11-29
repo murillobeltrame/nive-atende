@@ -6,6 +6,8 @@ import { checkBeforeSending } from "../ai/triage";
 import { matchRules, rulesInstruction } from "../ai/rules";
 import { redoInstruction, reviewReply, type ReviewVerdict } from "../ai/review";
 import { safeRewrite } from "../ai/rewrite";
+import { EMOJI_GAP, hasEmoji, limitEmojis } from "../ai/emojis";
+import { friendlySeller } from "../ai/friendly-seller";
 import { buildStoreProfile, describeStore } from "../ai/store-profile";
 import { addLessons, cleanExample, findLessons, listLessons, removeLesson, type TeamExample } from "../ai/lessons";
 import { activeRules, RULE_REASON } from "../../shared/rules";
@@ -415,8 +417,8 @@ export class Engine extends EventEmitter<EngineEvents> {
         await this.sendAiText(
           conv.id,
           optOut
-            ? "Pronto, não te mando mais lembretes nem avisos automáticos. Se precisar de algo, é só chamar por aqui 😊\n\n_Mudou de ideia? Responda *VOLTAR*._"
-            : "Pronto, voltei a te mandar os lembretes e avisos 😊",
+            ? "Pronto, não te mando mais lembretes nem avisos automáticos. Se precisar de algo, é só chamar por aqui.\n\n_Mudou de ideia? Responda *VOLTAR*._"
+            : "Pronto, voltei a te mandar os lembretes e avisos.",
           { countsAsAiReply: false },
         ).catch(() => undefined);
       }
@@ -1128,7 +1130,7 @@ export class Engine extends EventEmitter<EngineEvents> {
         this.emit("conversation", this.deps.store.getConversation(conversationId)!);
         return "skipped";
       }
-      const body = (opts.write ? safeRewrite(facts, verdict.text) : null) ?? facts;
+      const body = (opts.write ? safeRewrite(facts, verdict.text && this.fewEmojis(conversationId, verdict.text)) : null) ?? facts;
       const sent = await this.sendAiText(conversationId, body + footer, {
         countsAsAiReply: opts.countsAsAiReply ?? false,
         allowed: () => ok() && this.contextMark(conversationId) === mark,
@@ -1281,7 +1283,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       const result = await this.sendAutomatic(
         w.conversationId,
         `em ${new Date(w.at).toLocaleDateString("pt-BR")} o cliente pediu para ser avisado quando este produto chegasse, e ele chegou`,
-        `Oi! Passando pra avisar que o *${prettyName(w.description)}* que você queria chegou 😊 Quer que eu separe pra você?${OPT_OUT_HINT}`,
+        `Oi! Passando pra avisar que o *${prettyName(w.description)}* que você queria chegou. Quer que eu separe pra você?${OPT_OUT_HINT}`,
         { quiet: true, write: true, still: () => this.proactiveAllowed(w.conversationId) },
       );
       if (result === "skipped") store.setKv(skipKey, lastId);
@@ -1325,7 +1327,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       const result = await this.sendAutomatic(
         r.conversationId,
         "lembrar o cliente da reserva, que está perto de vencer e ainda não foi retirada",
-        `Oi! Passando pra lembrar que o *${prettyName(r.productDescription)}* está separado pra você${prazo}. Consegue passar pra buscar? 😊${OPT_OUT_HINT}`,
+        `Oi! Passando pra lembrar que o *${prettyName(r.productDescription)}* está separado pra você${prazo}. Consegue passar pra buscar?${OPT_OUT_HINT}`,
         { quiet: true, write: true, still: () => this.proactiveAllowed(r.conversationId) && store.getReservation(r.id)?.status === "created" },
       );
       if (result === "sent") store.addAiAction(r.conversationId, { at: this.now(), label: "Lembrou o cliente da reserva", kind: "info" });
@@ -1475,6 +1477,8 @@ export class Engine extends EventEmitter<EngineEvents> {
           .replace(/\s+/g, " ")
           .trim(),
       )
+      // o jeito da equipe vale, mas sem ensinar a IA a encher de emoji
+      .map((t) => limitEmojis(t, 0))
       .filter((t) => t.length >= 15 && t.length <= 400)
       .slice(0, 8);
   }
@@ -1716,6 +1720,15 @@ export class Engine extends EventEmitter<EngineEvents> {
     return salesOfTalkedProducts(hit.sales, messages);
   }
 
+  /** Só o que a IA escreve: o texto do lojista e da equipe não muda. */
+  private fewEmojis(conversationId: string, text: string): string {
+    const recent = this.deps.store
+      .listMessages(conversationId, 60)
+      .filter((m) => m.origin === "ia" && m.status !== "deleted" && m.status !== "failed")
+      .slice(-EMOJI_GAP);
+    return limitEmojis(text, this.s.personality.emojis && !recent.some((m) => hasEmoji(m.text ?? "")) ? 1 : 0);
+  }
+
   // ---------------------------------------------------------------- entender a loja e conferir a resposta
   private addCost(conversationId: string | null, used: { inputTokens: number; outputTokens: number }): void {
     const store = this.deps.store;
@@ -1779,7 +1792,8 @@ export class Engine extends EventEmitter<EngineEvents> {
     const s = this.s;
     const rules = activeRules(s.rules).map((r) => `- Quando o cliente: ${r.when}. ${r.action === "chamar" ? "Chamar a equipe." : ""} ${r.instruction}`.trim());
     return [
-      `Nome: ${s.personality.storeName.trim() || "(não informado)"}. Tom: ${s.personality.tone}. ${s.personality.emojis ? "Pode usar emoji." : "Sem emojis."}`,
+      `Nome: ${s.personality.storeName.trim() || "(não informado)"}. Tom: ${s.personality.tone}. ${s.personality.emojis ? "Emoji só de vez em quando." : "Sem emojis."}`,
+      ...friendlySeller(s),
       ...(rules.length ? ["Regras da loja:", ...rules] : []),
       ...(s.personality.context.trim() ? [`Personalidade (escrita pelo lojista):\n${s.personality.context.trim().slice(0, 3000)}`] : []),
       ...describeStore(this.savedProfile()?.profile, s.ai.learnFromStore === false ? [] : listLessons(this.deps.store)),
@@ -2087,7 +2101,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       inTok += res.inputTokens;
       outTok += res.outputTokens;
       if (!res.toolCalls.length || last) {
-        reply = res.content ? cleanReply(res.content) || null : null;
+        reply = res.content ? this.fewEmojis(conversationId, cleanReply(res.content)) || null : null;
         // pediu por apelido e a IA ia responder sem pesquisar: pesquisa antes
         if (reply && !last && !nicknameAsked && tools.some((t) => t.name === "pesquisar_apelido") && this.needsNicknameSearch(conversationId, state)) {
           nicknameAsked = true;
@@ -2802,7 +2816,7 @@ export class Engine extends EventEmitter<EngineEvents> {
         "a loja aprovou a reserva que o cliente pediu; confirmar para ele",
         "avisar o cliente que a reserva foi aprovada",
         "reservation_created",
-        `Separado! ✅ ${r.quantity > 1 ? `${r.quantity} unidades de ` : ""}*${prettyName(r.productDescription)}*${variant} fica reservado em nome de ${r.customerName}${prazo}.`,
+        `Separado! ${r.quantity > 1 ? `${r.quantity} unidades de ` : ""}*${prettyName(r.productDescription)}*${variant} fica reservado em nome de ${r.customerName}${prazo}.`,
       );
     }
     return r;
@@ -2849,7 +2863,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       "a loja não manteve a reserva do cliente, e ele precisa saber",
       "avisar o cliente que a reserva não foi mantida",
       "reservation_expired",
-      `Sobre a sua reserva: a loja não conseguiu manter ${item} separado no seu nome. Se quiser, te mostro outra opção ou vejo o que dá para fazer. 🙂`,
+      `Sobre a sua reserva: a loja não conseguiu manter ${item} separado no seu nome. Se quiser, te mostro outra opção ou vejo o que dá para fazer.`,
     );
   }
 

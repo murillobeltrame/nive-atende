@@ -214,12 +214,12 @@ const typingNow = new Map<string, { state: "composing" | "recording"; until: num
 /** Texto do resumo do dia (notificação e WhatsApp do dono). */
 function summaryText(d: ReturnType<typeof engine.dailySummary>): string {
   const lines = [
-    `📊 *Resumo de hoje — Nive Atende*`,
+    `*Resumo de hoje — Nive Atende*`,
     `• ${d.conversations} conversa(s) com clientes (${d.newContacts} novo(s))`,
     `• ${d.aiReplies} resposta(s) da IA e ${d.humanReplies} da equipe`,
     `• ${d.reservationsCreated} reserva(s) pedida(s) hoje${d.reservationsPending ? ` · ${d.reservationsPending} aguardando sua aprovação` : ""}`,
   ];
-  if (d.unanswered) lines.push(`• ⚠️ ${d.unanswered} conversa(s) esperando resposta`);
+  if (d.unanswered) lines.push(`• ${d.unanswered} conversa(s) esperando resposta`);
   if (d.waitlist) lines.push(`• ${d.waitlist} cliente(s) esperando produto chegar`);
   lines.push(`• Custo estimado de IA: US$ ${d.costUsd.toFixed(2)}`);
   return lines.join("\n");

@@ -298,7 +298,10 @@ export interface AppSettings {
   personality: {
     storeName: string;
     tone: Tone;
+    /** Permite emoji de vez em quando (o código limita). */
     emojis: boolean;
+    /** Habilidade "vendedor amigo": atencioso e sincero, sem pressão. */
+    friendlySeller: boolean;
     signature: string;
     presentAsAssistant: boolean;
     /** Texto livre do lojista: jeito de atender, sobre a loja, o que destacar. */
