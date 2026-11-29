@@ -12,6 +12,7 @@ import type {
   DeepPartial,
   NavigateTarget,
   ProductNickname,
+  StoreMind,
   QrState,
   Reservation,
   SecretKey,
@@ -90,6 +91,11 @@ export interface NiveAtendeApi {
   removeCustomerNote(conversationId: string, note: string): Promise<string[]>;
   /** Liga/desliga lembretes, avisos de chegada e retomadas automáticas para este cliente. */
   setAutoMessages(conversationId: string, on: boolean): Promise<Conversation>;
+
+  /** O que a IA entendeu da loja e aprendeu com a equipe. */
+  getStoreMind(): Promise<StoreMind>;
+  refreshStoreProfile(): Promise<StoreMind>;
+  removeLesson(id: string): Promise<StoreMind>;
 
   /** Apelidos de produtos ("abelhinha" → Atheeri): cadastrados pelo lojista ou aprendidos pela IA. */
   listNicknames(): Promise<ProductNickname[]>;
@@ -203,6 +209,9 @@ export const RPC_METHODS = [
   "getCustomerNotes",
   "removeCustomerNote",
   "setAutoMessages",
+  "getStoreMind",
+  "refreshStoreProfile",
+  "removeLesson",
   "listNicknames",
   "addNickname",
   "removeNickname",

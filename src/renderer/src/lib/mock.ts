@@ -11,6 +11,7 @@ import type {
   DeepPartial,
   NavigateTarget,
   ProductNickname,
+  StoreMind,
   QrState,
   Reservation,
   StatusSnapshot,
@@ -48,6 +49,16 @@ function deepMerge<T>(base: T, patch: unknown): T {
   return out as T;
 }
 
+const mockMind: StoreMind = {
+  profile: {
+    ramo: "Moda e acessórios femininos",
+    vende: ["Bolsas", "Calçados", "Vestidos"],
+    atendimento: ["Confirme o tamanho quando ele mudar a escolha.", "Se o cliente já escolheu o modelo, vá direto ao preço e às cores."],
+    cuidados: ["Perguntar a ocasião quando o cliente já pediu um produto específico."],
+  },
+  profileAt: Date.now() - 2 * 3_600_000,
+  lessons: [{ id: "l1", text: "Quando o cliente compara dois modelos, explique a diferença de uso antes de recomendar um.", at: Date.now() - 86_400_000 }],
+};
 let mockNicknames: ProductNickname[] = [
   { apelido: "abelhinha", termo: "Perfume Árabe Atheeri Lattafa 100 ml", origem: "ia", produtoId: null, criadoEm: Date.now() },
 ];
@@ -146,7 +157,7 @@ export function createMockApi(): NiveAtendeApi {
       { id: "r1", when: "pedir orçamento para festa ou evento", action: "chamar", instruction: "Diga que um vendedor já vai montar o orçamento.", active: true },
       { id: "r2", when: "perguntar sobre entrega", action: "atender", instruction: "Pergunte o bairro e diga que a taxa depende da região.", active: true },
     ],
-    ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true, webNicknames: true },
+    ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true, webNicknames: true, reviewReplies: true },
     audio: { transcribe: true, maxSeconds: 120 },
     app: { launchAtLogin: true, notify: "humano", sound: true, ownerAlertNumber: "", operatorName: "Murillo", dailySummary: true, dailySummaryHour: 19 },
     termsAcceptedAt: params.get("terms") === "0" ? null : now - 86_400_000,
@@ -680,6 +691,18 @@ export function createMockApi(): NiveAtendeApi {
       const c = conversations.find((x) => x.id === id)!;
       c.autoMessagesOff = !on;
       return { ...c };
+    },
+    async getStoreMind() {
+      return structuredClone(mockMind);
+    },
+    async refreshStoreProfile() {
+      await new Promise((r) => setTimeout(r, 900));
+      mockMind.profileAt = Date.now();
+      return structuredClone(mockMind);
+    },
+    async removeLesson(id) {
+      mockMind.lessons = mockMind.lessons.filter((l) => l.id !== id);
+      return structuredClone(mockMind);
     },
     async listNicknames() {
       return mockNicknames.map((n) => ({ ...n }));

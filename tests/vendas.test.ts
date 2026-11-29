@@ -161,7 +161,9 @@ describe("não repete produto e mostra o que a IA está fazendo", () => {
     const s = structuredClone(DEFAULT_SETTINGS);
     const p = buildSystemPrompt({ settings: s, now: new Date(), identity: null, awaitingBirthDate: false, blocked: false });
     expect(p).toContain("ENTENDER ANTES DE OFERECER");
-    expect(p).toContain("chocolate");
+    // sem roteiro por ramo: quem diz como perguntar é o perfil da loja
+    expect(p).toContain("COMO DECIDIR");
+    expect(p).not.toMatch(/chocolate|Siga esta ordem|Perfume Connoisseur/);
     expect(p).toContain("ja_mostrado");
     // Cliente pede a lista ("me manda todas as opções"): a IA manda os produtos, não só diz que são essas.
     expect(p).toContain("mande a lista completa na mesma mensagem");

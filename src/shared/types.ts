@@ -119,6 +119,28 @@ export interface Conversation {
   costUsd: number;
 }
 
+/** O que a IA entendeu da loja, pelos produtos do ERP e pela Personalidade. */
+export interface StoreProfile {
+  ramo: string;
+  vende: string[];
+  atendimento: string[];
+  cuidados: string[];
+}
+
+/** Princípio de atendimento aprendido com a equipe. */
+export interface StoreLesson {
+  id: string;
+  text: string;
+  at: number;
+}
+
+/** O que a IA sabe da loja (Ajustes → Personalidade). */
+export interface StoreMind {
+  profile: StoreProfile | null;
+  profileAt: number | null;
+  lessons: StoreLesson[];
+}
+
 /** Item que o cliente pediu para separar e ficou com a equipe. */
 export interface DraftRequestItem {
   productId: string;
@@ -293,6 +315,8 @@ export interface AppSettings {
     learnFromStore: boolean;
     /** Pesquisa na web qual produto o cliente chamou por um apelido. */
     webNicknames: boolean;
+    /** Confere se cada resposta faz sentido para a loja antes de enviar. */
+    reviewReplies: boolean;
   };
   audio: { transcribe: boolean; maxSeconds: number };
   app: {

@@ -811,6 +811,12 @@ const handlers: { [K in RpcMethod]: (...args: Parameters<NiveAtendeApi[K]>) => R
   getCustomerNotes: async (id) => engine.getCustomerNotes(id),
   removeCustomerNote: async (id, note) => engine.removeCustomerNote(id, note),
   setAutoMessages: async (id, on) => engine.setAutoMessages(id, on, "loja"),
+  getStoreMind: async () => engine.storeMind(),
+  refreshStoreProfile: async () => {
+    await engine.refreshProfile(true);
+    return engine.storeMind();
+  },
+  removeLesson: async (id) => engine.removeLesson(id),
   listNicknames: async () => engine.listNicknames(),
   addNickname: async (apelido, termo) => engine.addNickname(apelido, termo),
   removeNickname: async (apelido) => engine.removeNickname(apelido),
@@ -965,6 +971,7 @@ void app.whenReady().then(async () => {
   // lembretes de reserva, avisos de chegada, conversas paradas e resumo do dia
   setInterval(() => {
     void engine.runProactive().catch((e) => log("app", "warn", "falha nas mensagens automáticas", e));
+    void engine.learnFromTeam().catch((e) => log("app", "warn", "falha ao aprender com a equipe", e));
     sendDailySummaryIfDue();
   }, 10 * 60_000);
   setTimeout(sendDailySummaryIfDue, 60_000);

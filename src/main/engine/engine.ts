@@ -4,6 +4,10 @@ import { prettyName, toWhatsApp } from "../ai/format";
 import { classifyTopic } from "../ai/topic";
 import { checkBeforeSending } from "../ai/triage";
 import { matchRules, rulesInstruction } from "../ai/rules";
+import { redoInstruction, reviewReply, type ReviewVerdict } from "../ai/review";
+import { safeRewrite } from "../ai/rewrite";
+import { buildStoreProfile, describeStore } from "../ai/store-profile";
+import { addLessons, cleanExample, findLessons, listLessons, removeLesson, type TeamExample } from "../ai/lessons";
 import { activeRules, RULE_REASON } from "../../shared/rules";
 import { openRules, saveOpenRules } from "./open-rules";
 import { addDraftRequestItem, clearDraftRequest, removeDraftRequestItem } from "./draft-request";
@@ -27,7 +31,7 @@ import { normalizeName } from "../nive/client";
 
 /** Palavras comuns em nomes de produto que não identificam um item. */
 const GENERIC_WORDS = new Set(["perfume", "fem", "feminino", "masculino", "masc", "unissex", "com", "para", "edp", "edt", "parfum", "arabe", "kit", "tam", "cor", "unico"]);
-import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, StoreRule, SystemEventType } from "../../shared/types";
+import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, StoreRule, StoreMind, StoreProfile, SystemEventType } from "../../shared/types";
 import type { Store } from "../store/db";
 import type { NiveApi, NiveProduct, NiveSale } from "../nive/client";
 import type { WhatsAppGateway } from "../evolution/client";
@@ -149,6 +153,16 @@ const STORE_CREDIT_RE = /credi[aá]rio|\bfiado\b|\bcarn[eê]\b|caderneta|marca(r
 export const SAFE_RESERVATION_REPLY = "Ainda não consegui confirmar a reserva por aqui. Vou pedir para a equipe ver isso e te responder, tá?";
 /** A IA disse ao cliente que a equipe ia ver, mas não chamou ninguém. */
 export const PROMISED_TEAM_REASON = "a IA disse ao cliente que a equipe vai ver";
+/** A conferência reprovou a resposta duas vezes por um erro grave: nada é enviado. */
+export const REVIEW_BLOCKED_REASON = "a resposta da IA não fazia sentido";
+/** O perfil da loja é refeito depois disso, ou quando a Personalidade, as regras ou os tipos de produto mudam. */
+const PROFILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Mudança só nos tipos de produto (o estoque muda todo dia) e nova tentativa depois de uma falha. */
+const PROFILE_KINDS_MS = 24 * 60 * 60 * 1000;
+const PROFILE_RETRY_MS = 60 * 60 * 1000;
+/** Aprender com a equipe: uma vez por dia, com pelo menos dois atendimentos novos. */
+const LESSONS_EVERY_MS = 24 * 60 * 60 * 1000;
+const LESSONS_MIN = 2;
 /** A conferência das regras falhou e há regra que chama a equipe. */
 const RULES_UNCHECKED_REASON = "não foi possível conferir as regras da loja";
 /** Pendência de triagem sem ninguém da equipe mexer por mais que isso: o cliente voltou com outro assunto. */
@@ -890,6 +904,7 @@ export class Engine extends EventEmitter<EngineEvents> {
           result = retry;
         }
       }
+      if (!stopped(run)) result = await this.checkSense(conv.id, result, run, (why, textOnly) => this.runAi(conv.id, textOnly, why, triage, textOnly ? { run, rules } : ai));
       // Confirmou uma reserva que não existe: refaz só o texto (sem repetir ações). Errou de novo, vai um texto seguro.
       if (!stopped(run) && result.reply && this.falseReservation(conv.id, result.reply)) {
         this.log("info", "refazendo resposta da IA: confirmou uma reserva que não existe");
@@ -1056,7 +1071,7 @@ export class Engine extends EventEmitter<EngineEvents> {
   }
 
   /** A IA lê a conversa e decide se a mensagem pronta ainda faz sentido. null = não deu para decidir. */
-  private async triageSend(conversationId: string, purpose: string, text: string): Promise<{ send: boolean; reason: string } | null> {
+  private async triageSend(conversationId: string, purpose: string, text: string, write: boolean): Promise<{ send: boolean; reason: string; text: string | null } | null> {
     const store = this.deps.store;
     const last = this.lastRealMessage(conversationId);
     const who: Partial<Record<ChatMessage["origin"], string>> = { consumidor: "do cliente", ia: "da IA", humano_app: "da equipe da loja", humano_celular: "da equipe da loja" };
@@ -1066,6 +1081,8 @@ export class Engine extends EventEmitter<EngineEvents> {
         history: this.buildHistory(conversationId, true),
         purpose,
         text,
+        store: await this.aboutStore(),
+        write,
         lastMessage: `${last ? `${who[last.origin] ?? "da loja"}, ${at(last.createdAt)}` : "nenhuma"}. Agora: ${at(this.now())}.`,
       });
       const cost = estimateChatCost(activeModel(this.s), v.inputTokens, v.outputTokens);
@@ -1088,14 +1105,17 @@ export class Engine extends EventEmitter<EngineEvents> {
     conversationId: string,
     purpose: string,
     text: string,
-    opts: { quiet?: boolean; since?: string; still?: () => boolean; countsAsAiReply?: boolean } = {},
+    opts: { quiet?: boolean; since?: string; still?: () => boolean; countsAsAiReply?: boolean; write?: boolean } = {},
   ): Promise<AutoSend> {
+    // o rodapé de como parar de receber avisos nunca muda
+    const footer = text.endsWith(OPT_OUT_HINT) ? OPT_OUT_HINT : "";
+    const facts = footer ? text.slice(0, -footer.length) : text;
     const ok = () => !this.isHeld(conversationId) && (opts.still?.() ?? true) && !(opts.quiet && this.isBusy(conversationId));
     for (let attempt = 0; attempt < (opts.quiet ? 1 : 3); attempt++) {
       if (this.isHeld(conversationId)) return "held";
       const mark = this.contextMark(conversationId);
       if (!ok() || (opts.since !== undefined && opts.since !== mark)) return "unavailable";
-      const verdict = await this.triageSend(conversationId, purpose, text);
+      const verdict = await this.triageSend(conversationId, purpose, facts, Boolean(opts.write));
       if (this.isHeld(conversationId)) return "held";
       if (!verdict) return "unavailable";
       if (!ok() || this.contextMark(conversationId) !== mark) continue;
@@ -1108,7 +1128,8 @@ export class Engine extends EventEmitter<EngineEvents> {
         this.emit("conversation", this.deps.store.getConversation(conversationId)!);
         return "skipped";
       }
-      const sent = await this.sendAiText(conversationId, text, {
+      const body = (opts.write ? safeRewrite(facts, verdict.text) : null) ?? facts;
+      const sent = await this.sendAiText(conversationId, body + footer, {
         countsAsAiReply: opts.countsAsAiReply ?? false,
         allowed: () => ok() && this.contextMark(conversationId) === mark,
       });
@@ -1261,7 +1282,7 @@ export class Engine extends EventEmitter<EngineEvents> {
         w.conversationId,
         `em ${new Date(w.at).toLocaleDateString("pt-BR")} o cliente pediu para ser avisado quando este produto chegasse, e ele chegou`,
         `Oi! Passando pra avisar que o *${prettyName(w.description)}* que você queria chegou 😊 Quer que eu separe pra você?${OPT_OUT_HINT}`,
-        { quiet: true, still: () => this.proactiveAllowed(w.conversationId) },
+        { quiet: true, write: true, still: () => this.proactiveAllowed(w.conversationId) },
       );
       if (result === "skipped") store.setKv(skipKey, lastId);
       if (result !== "sent") continue;
@@ -1305,7 +1326,7 @@ export class Engine extends EventEmitter<EngineEvents> {
         r.conversationId,
         "lembrar o cliente da reserva, que está perto de vencer e ainda não foi retirada",
         `Oi! Passando pra lembrar que o *${prettyName(r.productDescription)}* está separado pra você${prazo}. Consegue passar pra buscar? 😊${OPT_OUT_HINT}`,
-        { quiet: true, still: () => this.proactiveAllowed(r.conversationId) && store.getReservation(r.id)?.status === "created" },
+        { quiet: true, write: true, still: () => this.proactiveAllowed(r.conversationId) && store.getReservation(r.id)?.status === "created" },
       );
       if (result === "sent") store.addAiAction(r.conversationId, { at: this.now(), label: "Lembrou o cliente da reserva", kind: "info" });
       else if (result === "unavailable") store.setKv(`remind:${r.id}`, null); // não deu para decidir: tenta na próxima rodada
@@ -1372,10 +1393,10 @@ export class Engine extends EventEmitter<EngineEvents> {
       const { reply, state } = await this.runAi(
         c.id,
         true,
-        "O cliente parou de responder há algumas horas. Escreva UMA mensagem curta, leve e gentil retomando o assunto (ex.: perguntar se ficou alguma dúvida, se quer ver uma foto ou se prefere outra opção). Não insista, não repita a lista de produtos, não ofereça desconto e não diga que é um lembrete automático.",
+        "O cliente parou de responder há algumas horas. Pense no que falta para ele decidir e escreva UMA mensagem curta que ajude nisso, específica para esta conversa. Nada genérico, como 'ficou alguma dúvida?'. Não insista, não repita a lista de produtos, não ofereça desconto e não diga que é um lembrete automático.",
       );
       if (!reply || this.findUnconfirmedMoney(c.id, reply, state).length) continue;
-      const result = await this.sendAutomatic(c.id, "retomar uma conversa em que o cliente parou de responder", reply, {
+      const result = await this.sendAutomatic(c.id, "retomar uma conversa em que o cliente parou de responder (só se houver um motivo concreto e útil para ele; o silêncio não é motivo)", reply, {
         quiet: true,
         since,
         still: () => this.proactiveAllowed(c.id),
@@ -1695,6 +1716,176 @@ export class Engine extends EventEmitter<EngineEvents> {
     return salesOfTalkedProducts(hit.sales, messages);
   }
 
+  // ---------------------------------------------------------------- entender a loja e conferir a resposta
+  private addCost(conversationId: string | null, used: { inputTokens: number; outputTokens: number }): void {
+    const store = this.deps.store;
+    const cost = estimateChatCost(activeModel(this.s), used.inputTokens, used.outputTokens);
+    store.addUsage(this.now(), { inputTokens: used.inputTokens, outputTokens: used.outputTokens, costUsd: cost });
+    const c = conversationId ? store.getConversation(conversationId) : null;
+    if (c) store.updateConversation(c.id, { costUsd: c.costUsd + cost });
+  }
+
+  private savedProfile(): { profile: StoreProfile; at: number; text: string; kinds: string } | null {
+    return this.deps.store.getKv("storeProfile");
+  }
+
+  /** O que a IA sabe da loja, para a tela de Ajustes. */
+  storeMind(): StoreMind {
+    const p = this.savedProfile();
+    return { profile: p?.profile ?? null, profileAt: p?.at ?? null, lessons: listLessons(this.deps.store) };
+  }
+
+  removeLesson(id: string): StoreMind {
+    removeLesson(this.deps.store, id);
+    return this.storeMind();
+  }
+
+  private profileJob: Promise<void> | null = null;
+  private profileFailedAt = -Infinity;
+
+  /** Refaz o perfil se algo mudou (ou se o lojista pediu). Em segundo plano, não atrasa a resposta. */
+  refreshProfile(force = false): Promise<void> {
+    if (this.profileJob) return this.profileJob;
+    const s = this.s;
+    const index = catalogIndex(this.deps.store);
+    if (!index.length && !s.personality.context.trim()) {
+      return force ? Promise.reject(new Error("Conecte o Nive ERP ou escreva na Personalidade para a IA conhecer a loja.")) : Promise.resolve();
+    }
+    const text = JSON.stringify([s.personality.storeName, s.personality.context, activeRules(s.rules)]);
+    const kinds = [...new Set(index.map((e) => e.tipo))].sort().join("|");
+    const saved = this.savedProfile();
+    const age = saved ? this.now() - saved.at : Infinity;
+    const stale = !saved || saved.text !== text || age > PROFILE_MAX_AGE_MS || (saved.kinds !== kinds && (age > PROFILE_KINDS_MS || !saved.kinds));
+    if (!force && (!stale || this.now() - this.profileFailedAt < PROFILE_RETRY_MS)) return Promise.resolve();
+    this.profileJob = (async () => {
+      try {
+        const r = await buildStoreProfile(this.deps.ai, activeModel(s), { settings: s, index });
+        this.addCost(null, r);
+        this.deps.store.setKv("storeProfile", { profile: r.profile, at: this.now(), text, kinds });
+        this.profileFailedAt = -Infinity;
+      } catch (e) {
+        this.profileFailedAt = this.now();
+        this.log("warn", "não foi possível montar o perfil da loja", e);
+        if (force) throw e;
+      }
+    })().finally(() => {
+      this.profileJob = null;
+    });
+    return this.profileJob;
+  }
+
+  /** A loja, do jeito que as conferências precisam: Personalidade, regras, perfil, lições e catálogo. */
+  private async aboutStore(): Promise<string> {
+    const s = this.s;
+    const rules = activeRules(s.rules).map((r) => `- Quando o cliente: ${r.when}. ${r.action === "chamar" ? "Chamar a equipe." : ""} ${r.instruction}`.trim());
+    return [
+      `Nome: ${s.personality.storeName.trim() || "(não informado)"}. Tom: ${s.personality.tone}. ${s.personality.emojis ? "Pode usar emoji." : "Sem emojis."}`,
+      ...(rules.length ? ["Regras da loja:", ...rules] : []),
+      ...(s.personality.context.trim() ? [`Personalidade (escrita pelo lojista):\n${s.personality.context.trim().slice(0, 3000)}`] : []),
+      ...describeStore(this.savedProfile()?.profile, s.ai.learnFromStore === false ? [] : listLessons(this.deps.store)),
+      (await this.catalog.get()) ?? "(catálogo ainda não lido)",
+    ].join("\n");
+  }
+
+  /** null = conferência desligada ou sem resultado: valem as travas do código. */
+  private async reviewDraft(conversationId: string, reply: string, state: ToolRunState): Promise<ReviewVerdict | null> {
+    if (this.s.ai.reviewReplies === false) return null;
+    try {
+      const v = await reviewReply(this.deps.ai, activeModel(this.s), {
+        store: await this.aboutStore(),
+        consulted: [...state.actions.map((a) => `- ${a.label}`), ...[...state.products.values()].slice(0, 15).map((p) => `- Produto do sistema: ${prettyName(p.description)}`)].join("\n"),
+        history: this.buildHistory(conversationId, true, this.greetedVisit(conversationId)),
+        reply,
+        now: new Date(this.now()).toLocaleString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      });
+      this.addCost(conversationId, v);
+      return v;
+    } catch (e) {
+      this.log("warn", "não foi possível conferir se a resposta faz sentido", e);
+      return null;
+    }
+  }
+
+  /**
+   * Confere se a resposta faz sentido para a loja e para o cliente. Reprovada, a IA refaz uma vez (só o texto,
+   * se já fez alguma ação). Se o erro grave continuar, nada é enviado e a equipe é chamada.
+   */
+  private async checkSense(
+    conversationId: string,
+    first: { reply: string | null; state: ToolRunState },
+    run: Run,
+    redo: (why: string, textOnly: boolean) => Promise<{ reply: string | null; state: ToolRunState }>,
+  ): Promise<{ reply: string | null; state: ToolRunState }> {
+    if (!first.reply || first.state.noReply) return first;
+    const verdict = await this.reviewDraft(conversationId, first.reply, first.state);
+    if (!verdict || verdict.ok || stopped(run)) return first;
+    this.log("info", "refazendo resposta da IA: não fazia sentido para a loja ou para o cliente");
+    const block = (result: { reply: string | null; state: ToolRunState }, problem: string) => {
+      const state = result.state;
+      state.photos = [];
+      state.sendLocation = false;
+      state.noReply = null;
+      state.actions.push({ label: `Não enviou a resposta: ${problem || "não fazia sentido"}`, kind: "handoff" });
+      state.handoffReason ??= `${REVIEW_BLOCKED_REASON}${problem ? `: ${problem}` : ""}`.slice(0, 200);
+      return { reply: null, state };
+    };
+    // reserva, cancelamento ou equipe chamada: repetir a rodada repetiria a ação
+    const acted = Boolean(first.state.sideEffect || first.state.handoffReason || first.state.triageResolved || first.state.reserveFailed);
+    const again = await redo(redoInstruction(verdict.problem, first.reply), acted).catch((e) => {
+      this.log("warn", "não foi possível refazer a resposta", e);
+      return null;
+    });
+    if (stopped(run)) return first;
+    if (!again || (!again.reply && !again.state.noReply && !again.state.photos.length)) return verdict.serious ? block(first, verdict.problem) : first;
+    if (acted) for (const v of again.state.money) first.state.money.add(v);
+    else again.state.actions.unshift(...first.state.actions);
+    // só o texto foi refeito: as ações e as fotos continuam sendo as da primeira rodada
+    const result = acted ? { reply: again.reply, state: first.state } : again;
+    if (!result.reply) return result;
+    const second = await this.reviewDraft(conversationId, result.reply, result.state);
+    return second?.serious && !stopped(run) ? block(result, second.problem) : result;
+  }
+
+  /** Atendimentos em que a equipe respondeu depois da IA, sem dados nem valores. */
+  private teamExamples(since: number): TeamExample[] {
+    const out: TeamExample[] = [];
+    for (const c of this.deps.store.listConversations("todas").slice(0, 80)) {
+      if (c.state === "ignorado" || this.isRecentlyPersonal(c.id)) continue;
+      const msgs = this.deps.store.listMessages(c.id, 60).filter((m) => m.origin !== "sistema" && m.status !== "deleted" && m.status !== "failed");
+      const team = msgs.findLastIndex((m) => (m.origin === "humano_app" || m.origin === "humano_celular") && m.kind === "text" && m.createdAt > since);
+      if (team < 0) continue;
+      const before = splitVisit(msgs.slice(0, team + 1)).current.slice(0, -1);
+      const said = (origin: ChatMessage["origin"]) => {
+        const m = before.filter((x) => x.origin === origin).at(-1);
+        return m ? cleanExample(m.transcript ?? m.text ?? "") : "";
+      };
+      const example = { customer: said("consumidor"), ai: said("ia"), team: cleanExample(msgs[team]!.text ?? "") };
+      // só onde a IA estava atendendo: conversa pessoal do dono não ensina nada
+      if (example.customer && example.ai && example.team.length >= 15) out.push(example);
+    }
+    return out.slice(0, 12);
+  }
+
+  /** Aprende princípios com a equipe. Uma vez por dia e só com exemplos novos. */
+  async learnFromTeam(): Promise<void> {
+    const store = this.deps.store;
+    if (this.s.ai.learnFromStore === false || this.deps.blockedReason()) return;
+    const last = store.getKv<number>("lessonsAt") ?? 0;
+    if (this.now() - last < LESSONS_EVERY_MS) return;
+    const examples = this.teamExamples(last);
+    if (examples.length < LESSONS_MIN) return;
+    // conta mesmo se falhar: não fica gastando em tentativas seguidas
+    store.setKv("lessonsAt", this.now());
+    try {
+      const r = await findLessons(this.deps.ai, activeModel(this.s), { store, about: await this.aboutStore(), examples });
+      this.addCost(null, r);
+      const added = addLessons(store, r.texts, this.now());
+      if (added.length) this.log("info", `a IA aprendeu com a equipe: ${added.length} lição(ões)`);
+    } catch (e) {
+      this.log("warn", "não foi possível aprender com a equipe", e);
+    }
+  }
+
   // ---------------------------------------------------------------- apelidos pesquisados na web
   private canSearchWeb(): boolean {
     return this.s.ai.webNicknames !== false && Boolean(this.deps.ai.webSearch) && webSearchProvider(this.s) !== null;
@@ -1844,6 +2035,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     // só cumprimentou: a IA nem recebe o assunto antigo (conversa, reservas, preferências) e espera o cliente falar
     const greeted = this.greetedVisit(conversationId);
     const visit = this.visit(conversationId);
+    void this.refreshProfile().catch(() => undefined);
     const system = buildSystemPrompt({
       settings: s,
       now: new Date(this.now()),
@@ -1855,6 +2047,9 @@ export class Engine extends EventEmitter<EngineEvents> {
       catalogSummary: await this.catalog.get(),
       nicknames: trustedNicknames(store),
       webNicknames: this.canSearchWeb(),
+      // só cumprimentou: o perfil não vira convite para oferecer
+      profile: greeted ? null : this.savedProfile()?.profile,
+      lessons: greeted || s.ai.learnFromStore === false ? [] : listLessons(store),
       reservations: greeted ? undefined : this.reservationContext(conversationId),
       autoMessagesOff: this.autoMessagesOff(conversationId),
       canSkipReply: canSkip,
@@ -2004,8 +2199,13 @@ export class Engine extends EventEmitter<EngineEvents> {
 
   /** "Sugestão da IA" no campo de resposta: só leitura, nada é enviado. */
   async suggestReply(conversationId: string): Promise<string> {
-    const { reply } = await this.runAi(conversationId, true);
-    return reply ?? "";
+    const { reply, state } = await this.runAi(conversationId, true);
+    if (!reply) return "";
+    const verdict = await this.reviewDraft(conversationId, reply, state);
+    if (!verdict || verdict.ok) return reply;
+    const again = await this.runAi(conversationId, true, redoInstruction(verdict.problem, reply)).catch(() => null);
+    // quem decide o envio é a pessoa, mas um erro grave não vira sugestão
+    return again?.reply ?? (verdict.serious ? "" : reply);
   }
 
   // ======================================================================== envio
@@ -2626,7 +2826,7 @@ export class Engine extends EventEmitter<EngineEvents> {
   private async notifyReservation(r: Reservation, purpose: string, teamReason: string, event: SystemEventType, text: string): Promise<boolean> {
     let result: AutoSend;
     try {
-      result = await this.sendAutomatic(r.conversationId, purpose, text);
+      result = await this.sendAutomatic(r.conversationId, purpose, text, { write: true });
     } catch (e) {
       this.log("warn", "não foi possível avisar o cliente sobre a reserva", e);
       result = "unavailable";

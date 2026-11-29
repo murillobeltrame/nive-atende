@@ -10,6 +10,9 @@ import type { InboundMessage } from "../src/main/evolution/parse";
 import { Engine } from "../src/main/engine/engine";
 import { TRIAGE_TITLE } from "../src/main/ai/triage";
 import { RULES_TITLE } from "../src/main/ai/rules";
+import { REVIEW_TITLE } from "../src/main/ai/review";
+import { STORE_PROFILE_TITLE } from "../src/main/ai/store-profile";
+import { LESSONS_TITLE } from "../src/main/ai/lessons";
 
 export const CUSTOMERS: NiveCustomer[] = [
   { id: "c-ana", name: "Ana Souza", nickname: null, taxId: "52998224725", phone: "48999992210", birthDate: "1990-03-10" },
@@ -175,6 +178,13 @@ export class FakeAi implements AiProvider {
   rules: number[] | string | Error = [];
   rulesSeen: AiMessage[][] = [];
   onRules: (() => unknown) | null = null;
+  /** Conferências da resposta, na ordem (sem nenhuma na fila: faz sentido). Não gastam passos do roteiro. */
+  reviews: Array<{ faz_sentido: boolean; grave?: boolean; problema?: string } | Error> = [];
+  reviewSeen: AiMessage[][] = [];
+  profile: unknown = { ramo: "Loja de teste", vende: [], atendimento: [], cuidados: [] };
+  profileSeen: AiMessage[][] = [];
+  lessons: unknown = [];
+  lessonsSeen: AiMessage[][] = [];
   script(...steps: Step[]): this {
     this.steps.push(...steps);
     return this;
@@ -191,6 +201,24 @@ export class FakeAi implements AiProvider {
       await this.onRules?.();
       if (this.rules instanceof Error) throw this.rules;
       return { content: typeof this.rules === "string" ? this.rules : JSON.stringify({ regras: this.rules }), toolCalls: [], inputTokens: 10, outputTokens: 5 };
+    }
+    const extra = (content: unknown): AiChatResult => ({ content: JSON.stringify(content), toolCalls: [], inputTokens: 0, outputTokens: 0 });
+    const title = String(messages[0]?.content);
+    if (title.startsWith(REVIEW_TITLE)) {
+      this.reviewSeen.push(structuredClone(messages));
+      const next = this.reviews.shift() ?? { faz_sentido: true };
+      if (next instanceof Error) throw next;
+      return extra(next);
+    }
+    if (title.startsWith(STORE_PROFILE_TITLE)) {
+      this.profileSeen.push(structuredClone(messages));
+      if (this.profile instanceof Error) throw this.profile;
+      return extra(this.profile);
+    }
+    if (title.startsWith(LESSONS_TITLE)) {
+      this.lessonsSeen.push(structuredClone(messages));
+      if (this.lessons instanceof Error) throw this.lessons;
+      return extra({ licoes: this.lessons });
     }
     this.attempts++;
     if (this.error) throw this.error;

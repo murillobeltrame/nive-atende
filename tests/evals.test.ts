@@ -9,6 +9,8 @@ import { SCENARIOS } from "../evals/scenarios";
 import type { Evidence, Outcome, RunResult, Scenario } from "../evals/types";
 import { EvalNive } from "../evals/world";
 import { claimsReservation, promisesTeam } from "../src/main/engine/team";
+import { REVIEW_TITLE } from "../src/main/ai/review";
+import { STORE_PROFILE_TITLE } from "../src/main/ai/store-profile";
 import { AiError, type AiChatResult, type AiMessage, type AiProvider } from "../src/main/ai/openai";
 import { reply, toolCall } from "./helpers";
 
@@ -21,8 +23,11 @@ function fakeAi(steps: { attendant?: Step[]; customer?: Step[]; judge?: Step[] }
   const calls: AiMessage[][] = [];
   const ai: AiProvider = {
     async chat(_model, messages) {
-      calls.push(structuredClone(messages));
       const system = String(messages[0]!.content);
+      // conferência e perfil não fazem parte do roteiro destes testes
+      if (system.startsWith(REVIEW_TITLE)) return reply('{"faz_sentido": true}');
+      if (system.startsWith(STORE_PROFILE_TITLE)) return reply('{"ramo": "Loja de teste"}');
+      calls.push(structuredClone(messages));
       const queue = system.includes("papel de um CLIENTE") ? steps.customer : system.includes("Você avalia o atendimento") ? steps.judge : steps.attendant;
       const step = queue?.shift();
       if (!step) throw new Error("a IA falsa ficou sem respostas");

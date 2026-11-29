@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MapPreview } from "../components/MapPreview";
-import type { AiProviderId, AppSettings, ProductNickname, SecretKey, StoreRule, TestResult } from "../../../shared/types";
+import type { AiProviderId, AppSettings, ProductNickname, SecretKey, StoreMind, StoreRule, TestResult } from "../../../shared/types";
 import { PROVIDER_IDS, PROVIDERS, TIER_LABEL, TIER_ORDER, type CatalogModel } from "../../../shared/ai-catalog";
 import { MAX_RULE_INSTRUCTION, MAX_RULE_WHEN, MAX_RULES } from "../../../shared/rules";
 import {
@@ -878,7 +878,13 @@ function AiSection({ settings, onSettings }: Pick<Props, "settings" | "onSetting
               label="Aprender com as respostas da equipe"
               checked={ai.learnFromStore ?? true}
               onChange={(v) => setAi({ ...ai, learnFromStore: v })}
-              hint="A IA usa as últimas respostas que você e sua equipe mandaram (pelo app ou celular) como exemplo do jeito da loja. Valores e números são removidos."
+              hint="A IA usa respostas recentes da equipe como exemplo do jeito da loja e, no máximo uma vez por dia, tira delas lições gerais (veja em Personalidade). Valores e números são removidos."
+            />
+            <Check
+              label="Conferir se cada resposta faz sentido"
+              checked={ai.reviewReplies ?? true}
+              onChange={(v) => setAi({ ...ai, reviewReplies: v })}
+              hint="Antes de enviar, outra análise compara a resposta com a loja, as regras e a conversa. Se não fizer sentido, a IA refaz; se o erro grave continuar, a equipe é chamada. Usa mais crédito da IA e a resposta demora um pouco mais."
             />
             <Check
               label="Pesquisar apelidos na web"
@@ -1211,8 +1217,82 @@ function PersonalitySection({ settings, onSettings }: Pick<Props, "settings" | "
         </label>
       </div>
       <SaveBar dirty={!same(d, initial)} onSave={async () => onSettings(await api.saveSettings({ personality: d }))} />
+      <StoreMindCard />
       <LocationCard settings={settings} onSettings={onSettings} />
     </>
+  );
+}
+
+/** O que a IA entendeu da loja e o que aprendeu com a equipe (o lojista pode apagar). */
+function StoreMindCard() {
+  const [mind, setMind] = useState<StoreMind | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (job: () => Promise<StoreMind>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setMind(await job());
+    } catch (e) {
+      setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => void run(() => api.getStoreMind()), []);
+  const p = mind?.profile;
+  const groups: Array<[string, string[]]> = p ? [["Vende", p.vende.length ? [p.vende.join(", ")] : []], ["Como atender", p.atendimento], ["O que não combina", p.cuidados]] : [];
+  return (
+    <div className="card">
+      <h2 className="card-title">
+        <IconSpark size={17} /> O que a IA entendeu da sua loja
+      </h2>
+      <div className="stack">
+        {!mind && busy ? (
+          <small>Carregando…</small>
+        ) : p ? (
+          <>
+            <strong>{p.ramo}</strong>
+            {groups
+              .filter(([, items]) => items.length)
+              .map(([title, items]) => (
+                <div key={title}>
+                  <small style={{ color: "var(--muted)" }}>{title}</small>
+                  {items.map((x) => (
+                    <div key={x}>{x}</div>
+                  ))}
+                </div>
+              ))}
+          </>
+        ) : (
+          <small>Ainda não há um perfil. Ele é montado quando a IA atende, ou agora, se você clicar em Analisar a loja.</small>
+        )}
+        <small style={{ color: "var(--muted)" }}>
+          Vem dos produtos do Nive ERP, das regras e do que você escreveu acima. Se algo estiver errado, corrija no texto, salve e analise de novo.
+        </small>
+        <div>
+          <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.refreshStoreProfile())}>
+            {mind && busy ? "Analisando…" : p ? "Analisar de novo" : "Analisar a loja"}
+          </button>
+        </div>
+        {mind?.lessons.length ? (
+          <div>
+            <strong>Aprendido com a equipe</strong>
+            <ul className="notes">
+              {mind.lessons.map((l) => (
+                <li key={l.id}>
+                  <span>{l.text}</span>
+                  <button type="button" className="icon-btn sm" title="Apagar" aria-label={`Apagar: ${l.text}`} disabled={busy} onClick={() => void run(() => api.removeLesson(l.id))}>
+                    <IconX size={12} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {error && <small role="alert" style={{ color: "var(--red-text)" }}>{error}</small>}
+      </div>
+    </div>
   );
 }
 
