@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## v0.8.0 — 2026-11-29
+
+- **Apagar todas as conversas:** a lixeira no topo da lista de Conversas apaga, de uma vez, as mensagens, fotos e áudios guardados no programa, inclusive de conversas que não aparecem na lista. Ela pede confirmação e não dá para desfazer. No WhatsApp do celular, tudo continua.
+- **O que fica:** conversas com reserva em aberto (o programa mostra quantas), reservas, regras, ajustes, apelidos, preferências dos clientes e quem pediu para não receber avisos. Se houver uma resposta sendo preparada ou enviada, nada é apagado.
+- **Atenção às conversas que alguém assumiu:** ao apagar, a pausa da IA também some. Se o cliente escrever de novo com o atendimento automático ligado, a IA pode responder.
+- **Aviso encerrado no Nive ERP:** ao apagar uma conversa, ou todas, o aviso dela no ERP também é encerrado. Se o ERP não responder, o programa tenta de novo.
+
 ## v0.7.0 — 2026-11-28
 
 - **Regras da loja:** em Ajustes → Regras, complete a frase "Quando o cliente…" do seu jeito e escolha o que acontece: **chamar a equipe** ou **a IA atende** seguindo a sua orientação. Dá para criar até 30 regras e editar, desligar ou remover cada uma.
