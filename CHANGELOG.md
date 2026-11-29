@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## v0.12.0 — 2026-11-29
+
+- **A IA entende a sua loja:** ela monta um perfil com o ramo, o que a loja vende, como atender e o que não combina. Para isso, usa os produtos do Nive ERP, a Personalidade e as regras da loja. O perfil é refeito quando eles mudam; se mudarem só os tipos de produto, pode levar até um dia. Veja em Ajustes → Personalidade. Se algo estiver errado, corrija o texto, salve e clique em **Analisar de novo**.
+- **Raciocínio no lugar do roteiro:** saíram o roteiro de venda e as perguntas prontas por ramo. A IA é orientada a pensar no que o cliente quer agora, no que já se sabe e se vale perguntar algo. Se houver conflito, a ordem é: segurança, regras da loja, Personalidade, perfil com o que ela aprendeu e orientações gerais.
+- **Cada resposta que a IA escreve é conferida:** antes do envio, outra análise vê se ela faz sentido para a loja e a conversa. Se não fizer, a IA refaz uma vez. Se ainda houver um erro grave, nada é enviado e a equipe é chamada. Se essa análise falhar, a resposta pode sair só com as proteções do programa. As proteções de preço, estoque, reserva e contas continuam valendo.
+- **Mensagens automáticas com motivo:** a IA é orientada a só enviar quando houver um motivo concreto para aquele cliente; o silêncio dele não basta. Lembretes e avisos de chegada ou de reserva não mantida são escritos para cada conversa. Se o novo texto mudar produto, número ou dia, vai o texto original. A mensagem de fora do horário continua a que você escreveu.
+- **Aprende com a equipe:** no máximo uma vez por dia, e com pelo menos dois atendimentos novos, a IA pode tirar lições gerais das respostas da equipe em conversas que ela atendia. Filtros barram lições com números, dados pessoais ou assuntos como preço e desconto. Você vê e apaga as lições em Ajustes → Personalidade. Uma lição apagada não volta com o mesmo texto, e a IA é orientada a não recriá-la com outras palavras. Para parar de aprender e de usar as lições, desligue "Aprender com as respostas da equipe".
+- **Custo e tempo:** a conferência vem ligada, usa mais crédito da IA e deixa a resposta um pouco mais demorada. Para desligar: Ajustes → Inteligência artificial → Conferir se cada resposta faz sentido. O perfil e as lições também usam um pouco de crédito.
+
 ## v0.11.0 — 2026-11-29
 
 - **Criar rascunho no Nive ERP:** quando a IA tenta reservar e não consegue porque a loja exige cadastro, a quantidade passa do limite por pedido ou o ERP recusa, o pedido fica pronto para a equipe. O botão **Criar rascunho** aparece na conversa dentro do ERP e no aviso "Aguardando ação", para quem pode usar o PDV. Ele cria o rascunho e abre o PDV com o cliente encontrado, os produtos e as quantidades.
