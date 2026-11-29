@@ -79,6 +79,14 @@ export interface NiveDraftSale {
   orderNumber: number | null;
 }
 
+/** Venda do cliente no ERP, só com o que interessa ao atendimento (sem valores). */
+export interface NiveSale {
+  state: "draft" | "completed" | "cancelled";
+  /** Conclusão da venda ou, sem ela, a última alteração. */
+  date: string | null;
+  items: Array<{ description: string; returned: boolean }>;
+}
+
 /** Promoção valendo agora no ERP (campanha, por quantidade, brinde ou atacarejo). */
 export interface NivePromotion {
   id: string;
@@ -106,6 +114,8 @@ export interface NiveApi {
   listActivePromotions?(term?: string): Promise<NivePromotion[] | null>;
   /** Formas de pagamento ativas nas vendas; null quando o ERP não tem a consulta ou a chave não tem acesso. */
   listPaymentMethods?(): Promise<NivePaymentMethod[] | null>;
+  /** Vendas do cliente desde uma data (AAAA-MM-DD). */
+  listCustomerSales?(customerId: string, since: string): Promise<NiveSale[]>;
   /** Clientes cujo nome é exatamente o informado (sem diferenciar acentos/maiúsculas). */
   findCustomersByName(name: string): Promise<NiveCustomer[]>;
   /** Clientes cujo nome contém todas as palavras informadas (ex.: "Aliny" → "Aliny Rocker Beltrame"). */
@@ -486,6 +496,32 @@ export class NiveClient implements NiveApi {
     if (status === "DRAFT") return { state: "draft", orderNumber };
     if (status === "DRAFT_CANCELLED" || status === "CANCELLED") return { state: "cancelled", orderNumber };
     return { state: "completed", orderNumber };
+  }
+
+  async listCustomerSales(customerId: string, since: string): Promise<NiveSale[]> {
+    const raw = await this.request<Json>(
+      "GET",
+      `/sales?customerId=${encodeURIComponent(customerId)}&activityFrom=${since}&hideEmptyDrafts=true&allLocations=true&page=1&pageSize=50`,
+    );
+    if (!Array.isArray(raw?.items)) throw new Error("resposta inesperada na lista de vendas");
+    return (raw.items as Json[])
+      // defesa extra: só vendas deste cliente (e não bonificação, remessa etc.)
+      .filter((v) => String(v.customerId ?? (v.customer as Json | null)?.id ?? "") === customerId && (v.nature == null || v.nature === "SALE"))
+      .map((v) => {
+        const status = String(v.status ?? "");
+        return {
+          state: status === "DRAFT" ? ("draft" as const) : status === "COMPLETED" ? ("completed" as const) : ("cancelled" as const),
+          date: s(v.completedAt ?? v.updatedAt),
+          items: ((Array.isArray(v.items) ? v.items : []) as Json[]).map((it) => {
+            const variant = (it.variant ?? {}) as Json;
+            const qty = n(it.quantity);
+            return {
+              description: String(((variant.product ?? {}) as Json).description ?? ""),
+              returned: qty > 0 && n(it.returnedQuantity) >= qty,
+            };
+          }),
+        };
+      });
   }
 
   async cancelDraftSale(saleId: string, reason: string): Promise<"cancelled" | "not_draft" | "not_found"> {

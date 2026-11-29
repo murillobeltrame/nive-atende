@@ -3,7 +3,7 @@ import { Store } from "../src/main/store/db";
 import { DEFAULT_SETTINGS } from "../src/main/settings";
 import type { AppSettings, DeepPartial } from "../src/shared/types";
 import { deepMerge } from "../src/main/settings";
-import type { NiveApi, NiveCustomer, NiveProduct, NiveStatement, NivePaymentMethod, NivePromotion } from "../src/main/nive/client";
+import type { NiveApi, NiveCustomer, NiveProduct, NiveSale, NiveStatement, NivePaymentMethod, NivePromotion } from "../src/main/nive/client";
 import type { AiChatResult, AiMessage, AiProvider, AiToolDef } from "../src/main/ai/openai";
 import type { SendResult, WhatsAppGateway } from "../src/main/evolution/client";
 import type { InboundMessage } from "../src/main/evolution/parse";
@@ -132,6 +132,13 @@ export class FakeNive implements NiveApi {
     const st = this.saleStatus[saleId] ?? "DRAFT";
     const state = st === "DRAFT" ? "draft" : st === "GONE" ? "not_found" : st.includes("CANCEL") ? "cancelled" : "completed";
     return { state: state as "draft" | "completed" | "cancelled" | "not_found", orderNumber: 777 };
+  }
+  /** Vendas no ERP por cliente (Error = ERP fora do ar). */
+  sales: Record<string, NiveSale[]> | Error = {};
+  async listCustomerSales(customerId: string, since: string): Promise<NiveSale[]> {
+    this.calls.push(`sales:${customerId}:${since}`);
+    if (this.sales instanceof Error) throw this.sales;
+    return this.sales[customerId] ?? [];
   }
   async cancelDraftSale(saleId: string): Promise<"cancelled" | "not_draft" | "not_found"> {
     const st = this.saleStatus[saleId] ?? "DRAFT";

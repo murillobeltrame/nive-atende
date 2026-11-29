@@ -7,6 +7,7 @@ import type { AiToolDef } from "./openai";
 import { formatBRL, guardText } from "../engine/guard";
 import { isTeamOnly, plain } from "../engine/team";
 import { prettyName } from "./format";
+import { ONE_UNIT_HINT, onlyOneAvailable } from "../engine/visit";
 import { catalogIndex, coreWords, filterCatalog, fuzzySearch, listNicknames, matchNicknames } from "./nicknames";
 
 export const TOOL_DEFS: Record<string, AiToolDef> = {
@@ -86,7 +87,7 @@ export const TOOL_DEFS: Record<string, AiToolDef> = {
   reservar_produto: {
     name: "reservar_produto",
     description:
-      "Reserva (separa) um produto para o cliente. Use só depois de o cliente confirmar produto, variação, quantidade e, se ele ainda não estiver identificado, o nome completo de quem vai retirar.",
+      "Reserva (separa) um produto para o cliente. Use só depois de o cliente confirmar produto, variação, quantidade (se só houver 1 disponível, é 1: não pergunte) e, se ele ainda não estiver identificado, o nome completo de quem vai retirar.",
     parameters: {
       type: "object",
       properties: {
@@ -590,6 +591,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
               ? { em_promocao: promoOf(p.id).map((pr) => promoView(pr, state, new Set([p.id]))).map(({ promocao, regra, produtos, ...rest }) => ({ promocao, regra, ...(produtos[0] && "por" in produtos[0] ? { por: produtos[0].por } : {}), ...rest })) }
               : {}),
             ...(ctx.offered?.has(p.id) ? { ja_mostrado: true } : {}),
+            ...(onlyOneAvailable(p, (id) => ctx.store.reservedQuantity(id, ctx.now(), ctx.conversationId)) ? { quantidade: ONE_UNIT_HINT } : {}),
             variacoes: variacoes
               .filter((x) => x.disponivel === null || x.disponivel > 0)
               .map((x) => ({

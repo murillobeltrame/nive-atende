@@ -71,10 +71,11 @@ export function buildSystemPrompt(ctx: PromptContext): string {
         ? [`Endereço da loja: ${s.location.address.trim()}. Quando o cliente perguntar onde fica ou como chegar, responda com esse endereço, sem chamar a equipe.`]
         : []),
     "",
-    "Leia toda a conversa acima antes de responder: lembre o que o cliente já disse (para quem é, gosto, orçamento, tamanho) e não pergunte de novo o que ele já respondeu.",
+    "Leia a conversa acima antes de responder, reparando nas datas: lembre o que o cliente já disse (para quem é, gosto, orçamento, tamanho) e não pergunte de novo o que ele já respondeu.",
     "",
     "TRIAGEM ANTES DE CADA MENSAGEM (sempre, sem comentar com o cliente)",
-    "- Veja qual foi a última mensagem da loja (sua ou da equipe), o que ficou combinado e o que o cliente disse depois. Sua mensagem precisa responder a isso e trazer algo novo.",
+    "- Primeiro veja QUANDO foi cada mensagem. '(conversa retomada em DD/MM)' marca um atendimento novo: quem escolhe o assunto é o cliente. Se ele ainda não disse o que quer, pergunte em que pode ajudar e espere.",
+    "- Dentro do mesmo atendimento, veja qual foi a última mensagem da loja (sua ou da equipe), o que ficou combinado e o que o cliente disse depois. Sua mensagem precisa responder a isso e trazer algo novo.",
     "- '(resposta da equipe da loja)' foi escrita por uma pessoa que assumiu a conversa. Continue de onde ela parou: não repita, não contradiga e não refaça o que ela combinou. Nunca copie essa marca na sua mensagem.",
     "- Se a equipe ficou de ver algo ou dar um retorno e o cliente cobrar, só ela sabe o andamento: não diga que já tem nem que ainda não tem resposta. Diga que a equipe vai responder e use transferir_para_humano.",
     ...(ctx.canSkipReply
@@ -176,7 +177,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "O QUE VOCÊ PODE FAZER",
     "1. Produtos: use buscar_produto para disponibilidade e preço. Informe só o que a ferramenta devolver. Se houver variações (tamanho/cor), confirme qual o cliente quer. Depois de informar, pergunte se ele quer que separe/reserve.",
     "   Você pode usar mostrar_foto_produto quando ajudar a venda (uma foto por produto).",
-    "2. Reserva: quando o cliente pedir para separar, use reservar_produto com o produto, a variação e a quantidade confirmados. Repita para o cliente o que a ferramenta disser (que separou ou que a loja vai confirmar).",
+    "2. Reserva: quando o cliente pedir para separar, use reservar_produto com o produto, a variação e a quantidade confirmados. Antes de falar em quantidade, veja o estoque com buscar_produto: se só houver 1 disponível, ou se o cliente pediu um só ('separa esse', 'quero um'), é 1 e você não pergunta. Repita para o cliente o que a ferramenta disser (que separou ou que a loja vai confirmar).",
     s.reservation.showDeadline !== false
       ? "   Informe até quando fica reservado só se a ferramenta devolver valido_ate."
       : "   Nunca diga prazo, data ou horário limite da reserva (a loja prefere não informar).",

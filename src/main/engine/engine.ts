@@ -7,6 +7,19 @@ import { matchRules, rulesInstruction } from "../ai/rules";
 import { activeRules, RULE_REASON } from "../../shared/rules";
 import { openRules, saveOpenRules } from "./open-rules";
 import { messageText } from "../ai/openai";
+import {
+  asksQuantity,
+  bestMentioned,
+  describeSales,
+  greetingInstruction,
+  NEW_VISIT_GAP_MS,
+  newVisitInstruction,
+  onlyOneAvailable,
+  salesOfTalkedProducts,
+  splitVisit,
+  type Visit,
+} from "./visit";
+import { catalogIndex } from "../ai/nicknames";
 import { activeModel, transcribeModelFor } from "../../shared/ai-catalog";
 import { normalizeName } from "../nive/client";
 
@@ -14,7 +27,7 @@ import { normalizeName } from "../nive/client";
 const GENERIC_WORDS = new Set(["perfume", "fem", "feminino", "masculino", "masc", "unissex", "com", "para", "edp", "edt", "parfum", "arabe", "kit", "tam", "cor", "unico"]);
 import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, StoreRule, SystemEventType } from "../../shared/types";
 import type { Store } from "../store/db";
-import type { NiveApi, NiveProduct } from "../nive/client";
+import type { NiveApi, NiveProduct, NiveSale } from "../nive/client";
 import type { WhatsAppGateway } from "../evolution/client";
 import type { InboundMessage } from "../evolution/parse";
 import { AiError, estimateChatCost, estimateTranscriptionCost, type AiMessage, type AiProvider } from "../ai/openai";
@@ -150,6 +163,10 @@ export function triageInstruction(reason: string): string {
 const MAX_TYPING_WAIT_MS = 90_000;
 /** Limite de texto do histórico enviado à IA (mantém o custo previsível). */
 const HISTORY_CHAR_BUDGET = 16000;
+/** Até quando uma conversa antiga ainda interessa para conferir as vendas no ERP. */
+const SALES_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
+/** A consulta de vendas vale por pouco tempo: a venda pode ser finalizada no meio da conversa. */
+const SALES_TTL_MS = 2 * 60 * 1000;
 const OUT_OF_HOURS_NOTICE_INTERVAL_MS = 12 * 60 * 60 * 1000;
 /** Mensagem do cliente que chegou até 10 min depois de enviada conta como "na hora" (entra na ordem de chegada). */
 const LIVE_WINDOW_MS = 10 * 60_000;
@@ -1163,7 +1180,9 @@ export class Engine extends EventEmitter<EngineEvents> {
     const lastStore = start > 0 ? msgs[start - 1]! : null;
     // "já vou separar" + "tá bom": ficar em silêncio aqui deixaria a promessa sem cumprir
     if (lastStore?.origin === "ia" && promisesAction(lastStore.text ?? ""))
-      return "você disse que ia fazer algo. Se ainda não fez, faça agora com a ferramenta certa; se já fez, confirme";
+      return current.length && current[0]!.createdAt - lastStore.createdAt >= NEW_VISIT_GAP_MS
+        ? "em outro atendimento você disse que ia fazer algo. Não faça agora sem confirmar: pergunte como pode ajudar"
+        : "você disse que ia fazer algo. Se ainda não fez, faça agora com a ferramenta certa; se já fez, confirme";
     return mustReply(
       current.map((m) => m.transcript ?? m.text ?? ""),
       lastStore ? (lastStore.transcript ?? lastStore.text ?? "") : null,
@@ -1301,7 +1320,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     };
     const mine = this.deps.store
       .listReservations(300)
-      .filter((r) => r.conversationId === conversationId && this.now() - r.createdAt < 14 * 86_400_000);
+      .filter((r) => r.conversationId === conversationId && this.now() - r.createdAt < (r.status === "completed" ? SALES_LOOKBACK_MS : 14 * 86_400_000));
     return {
       active: mine
         .filter((r) => r.status === "created" || r.status === "pending_approval")
@@ -1333,6 +1352,17 @@ export class Engine extends EventEmitter<EngineEvents> {
       if (this.now() - last.createdAt < after || this.now() - lastCustomer.createdAt > 22 * 3_600_000) continue;
       if (store.listReservations(50).some((r) => r.conversationId === c.id && r.createdAt >= lastCustomer.createdAt)) continue;
       if ((store.getKv<number>(`followup:${c.id}`) ?? 0) >= lastCustomer.createdAt) continue;
+      // só cumprimentou e não disse o que quer: não há assunto para retomar
+      const visit = this.visit(c.id);
+      if (visit.onlyGreeting) continue;
+      // já comprou o que estava vendo (no balcão, por exemplo): não retoma
+      const bought = await this.salesOf(c.id, visit.current, visit.current[0]!.createdAt);
+      if (bought?.some((v) => v.state === "completed" && v.date && Date.parse(v.date) >= visit.current[0]!.createdAt)) {
+        store.setKv(`followup:${c.id}`, this.now());
+        store.addAiAction(c.id, { at: this.now(), label: "Não retomou a conversa: a venda já foi finalizada no sistema", kind: "info" });
+        this.emit("conversation", store.getConversation(c.id)!);
+        continue;
+      }
       store.setKv(`followup:${c.id}`, this.now());
       const { reply, state } = await this.runAi(
         c.id,
@@ -1526,7 +1556,7 @@ export class Engine extends EventEmitter<EngineEvents> {
   private async askRules(conversationId: string, rules: StoreRule[], current: string[], run: Run): Promise<StoreRule[]> {
     const model = activeModel(this.s);
     const ask = async (): Promise<StoreRule[]> => {
-      const v = await matchRules(this.deps.ai, model, { rules, history: this.buildHistory(conversationId), current });
+      const v = await matchRules(this.deps.ai, model, { rules, history: this.buildHistory(conversationId, false, this.greetedVisit(conversationId)), current });
       const cost = estimateChatCost(model, v.inputTokens, v.outputTokens);
       this.deps.store.addUsage(this.now(), { inputTokens: v.inputTokens, outputTokens: v.outputTokens, costUsd: cost });
       const c = this.deps.store.getConversation(conversationId)!;
@@ -1609,13 +1639,85 @@ export class Engine extends EventEmitter<EngineEvents> {
   }
 
   // ======================================================================== IA
-  /** "keepFirst": mantém as mensagens da loja antes da primeira do cliente (a triagem precisa delas). */
-  private buildHistory(conversationId: string, keepFirst = false): AiMessage[] {
-    const size = Math.max(6, Math.min(100, Math.round(this.s.ai.historyMessages || 40)));
-    const msgs = this.deps.store
-      .listMessages(conversationId, size * 2 + 20)
-      .filter((m) => m.origin !== "sistema" && m.status !== "deleted")
-      .slice(-size);
+  private historySize(): number {
+    return Math.max(6, Math.min(100, Math.round(this.s.ai.historyMessages || 40)));
+  }
+
+  /** O atendimento de agora e o que é de antes dele. */
+  private visit(conversationId: string): Visit {
+    const size = this.historySize();
+    return splitVisit(
+      this.deps.store
+        .listMessages(conversationId, size * 2 + 20)
+        .filter((m) => m.origin !== "sistema" && m.status !== "deleted")
+        .slice(-size),
+    );
+  }
+
+  /** O cliente voltou depois de um tempo e só cumprimentou: o assunto antigo fica de fora. null = não é o caso. */
+  private greetedVisit(conversationId: string): Visit | null {
+    const c = this.deps.store.getConversation(conversationId);
+    // pendência recente com a equipe: o "oi" pode ser o cliente esperando a resposta
+    const handoffAt = this.deps.store.getKv<number>(`handoffAt:${conversationId}`) ?? 0;
+    if (c?.state === "precisa_humano" && this.now() - handoffAt <= TRIAGE_STALE_MS) return null;
+    const v = this.visit(conversationId);
+    return v.old.length && v.onlyGreeting ? v : null;
+  }
+
+  private salesCache = new Map<string, { at: number; key: string; sales: NiveSale[] }>();
+
+  /**
+   * Vendas do cliente no ERP com os produtos citados nas mensagens. Só do cliente identificado nesta conversa.
+   * null = não deu para consultar (não identificado, consulta desligada ou ERP fora do ar).
+   */
+  private async salesOf(conversationId: string, messages: ChatMessage[], since: number): Promise<NiveSale[] | null> {
+    const list = this.deps.nive.listCustomerSales?.bind(this.deps.nive);
+    if (!list || !this.s.accounts.enabled || this.asksAboutOtherPerson(conversationId)) return null;
+    const customer = this.identity.verifiedCustomerId(conversationId);
+    if (!customer) return null;
+    const from = new Date(Math.max(since, this.now() - SALES_LOOKBACK_MS)).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+    const key = `${customer.id}|${from}`;
+    let hit = this.salesCache.get(conversationId);
+    if (!hit || hit.key !== key || this.now() - hit.at > SALES_TTL_MS) {
+      try {
+        hit = { at: this.now(), key, sales: await list(customer.id, from) };
+      } catch (e) {
+        this.log("warn", "não foi possível conferir as vendas do cliente", e);
+        return null;
+      }
+      this.salesCache.set(conversationId, hit);
+    }
+    return salesOfTalkedProducts(hit.sales, messages);
+  }
+
+  /** A resposta pergunta quantas unidades, mas o produto só tem 1 disponível. Devolve o nome dele. */
+  private async needlessQuantity(conversationId: string, reply: string, state: ToolRunState): Promise<string | null> {
+    if (!asksQuantity(reply)) return null;
+    const known = new Map<string, string>(catalogIndex(this.deps.store).map((e) => [e.id, e.nome]));
+    for (const p of state.products.values()) known.set(p.id, p.description);
+    const items = [...known].map(([id, name]) => ({ id, name }));
+    // sem produto na resposta ("quantas você quer?"), vale o último citado neste atendimento
+    const recent = this.visit(conversationId).current.slice(-4).reverse();
+    for (const text of [reply, ...recent.map((m) => m.transcript ?? m.text ?? "")]) {
+      const found = bestMentioned(text, items, (x) => x.name);
+      if (!found.length) continue;
+      if (found.length > 3) return null; // citação vaga: não dá para saber qual é
+      for (const f of found) {
+        // estoque sempre relido: pode ter mudado desde a busca
+        const p = await this.deps.nive.getProduct(f.id).catch(() => null);
+        if (!p || !onlyOneAvailable(p, (v) => this.deps.store.reservedQuantity(v, this.now(), conversationId))) return null;
+      }
+      return prettyName(found[0]!.name);
+    }
+    return null;
+  }
+
+  /**
+   * "keepFirst": mantém as mensagens da loja antes da primeira do cliente (a triagem precisa delas).
+   * "only": usa só as mensagens deste atendimento.
+   */
+  private buildHistory(conversationId: string, keepFirst = false, only: Visit | null = null): AiMessage[] {
+    const msgs = only ? only.current : ((v) => [...v.old, ...v.current])(this.visit(conversationId));
     const out: AiMessage[] = [];
     let prevAt: number | null = null;
     for (const m of msgs) {
@@ -1634,7 +1736,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       content = guardText(content).safeText;
       if (!content.trim()) continue;
       // marca intervalos longos para a IA saber que a conversa foi retomada outro dia
-      if (prevAt !== null && m.createdAt - prevAt > 6 * 60 * 60 * 1000) {
+      if (prevAt !== null && m.createdAt - prevAt >= NEW_VISIT_GAP_MS) {
         const d = new Date(m.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
         content = `(conversa retomada em ${d}) ${content}`;
       }
@@ -1666,6 +1768,9 @@ export class Engine extends EventEmitter<EngineEvents> {
     const conv = store.getConversation(conversationId)!;
     const session = this.identity.load(conversationId);
     const verified = this.identity.verifiedCustomerId(conversationId);
+    // só cumprimentou: a IA nem recebe o assunto antigo (conversa, reservas, preferências) e espera o cliente falar
+    const greeted = this.greetedVisit(conversationId);
+    const visit = this.visit(conversationId);
     const system = buildSystemPrompt({
       settings: s,
       now: new Date(this.now()),
@@ -1673,21 +1778,30 @@ export class Engine extends EventEmitter<EngineEvents> {
       awaitingBirthDate: Boolean(session.pending),
       blocked: Boolean(session.blockedUntil),
       storeExamples: this.storeExamples(),
-      customerNotes: this.getCustomerNotes(conversationId),
+      customerNotes: greeted ? [] : this.getCustomerNotes(conversationId),
       catalogSummary: await this.catalog.get(),
       nicknames: listNicknames(store),
-      reservations: this.reservationContext(conversationId),
+      reservations: greeted ? undefined : this.reservationContext(conversationId),
       autoMessagesOff: this.autoMessagesOff(conversationId),
       canSkipReply: canSkip,
     });
-    const messages: AiMessage[] = [{ role: "system", content: system }, ...this.buildHistory(conversationId)];
+    const messages: AiMessage[] = [{ role: "system", content: system }, ...this.buildHistory(conversationId, false, greeted)];
+    if (greeted) messages.push({ role: "system", content: greetingInstruction() });
+    else if (visit.old.length) {
+      const sales = describeSales(await this.salesOf(conversationId, visit.old, visit.old[0]!.createdAt));
+      messages.push({ role: "system", content: newVisitInstruction(visit, sales) });
+    }
     if (triage) messages.push({ role: "system", content: triageInstruction(triage) });
     // depois da orientação da pendência: a regra da loja vale mais que "responda o que conseguir"
     if (opts.rules?.length) messages.push({ role: "system", content: rulesInstruction(opts.rules) });
     if (extraInstruction) messages.push({ role: "system", content: extraInstruction });
     // assunto que a loja quer atender pessoalmente: a IA não reserva nada nessa resposta
     const teamOnly = Boolean(opts.rules?.some((r) => r.action === "chamar"));
-    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip).filter((t) => !teamOnly || t.name !== "reservar_produto");
+    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip)
+      .filter((t) => !teamOnly || t.name !== "reservar_produto")
+      // sem pedido, não há o que consultar (a não ser que uma regra da loja valha para o cumprimento)
+      .filter(() => !greeted || Boolean(opts.rules?.length));
+    let quantityChecked = false;
     const state = newRunState();
     let inTok = 0;
     let outTok = 0;
@@ -1704,6 +1818,18 @@ export class Engine extends EventEmitter<EngineEvents> {
       outTok += res.outputTokens;
       if (!res.toolCalls.length || last) {
         reply = res.content ? cleanReply(res.content) || null : null;
+        // perguntou a quantidade de algo que só tem 1: refaz só o texto, uma vez
+        const single = reply && !last && !quantityChecked ? await this.needlessQuantity(conversationId, reply, state) : null;
+        if (single) {
+          quantityChecked = true;
+          this.log("info", "refazendo resposta da IA: perguntou a quantidade de um produto com 1 unidade");
+          // o rascunho vai na orientação: como fala da loja, o Claude continuaria o texto em vez de refazer
+          messages.push({
+            role: "system",
+            content: `Seu rascunho não foi enviado, porque pergunta a quantidade e só há 1 unidade disponível de ${single}. Responda de novo ao cliente sem perguntar a quantidade (é 1) e mantenha o resto. Rascunho: "${reply}"`,
+          });
+          continue;
+        }
         break;
       }
       messages.push({ role: "assistant", content: res.content, tool_calls: res.toolCalls, ...(res.raw !== undefined ? { raw: res.raw } : {}) });
@@ -1937,6 +2063,7 @@ export class Engine extends EventEmitter<EngineEvents> {
       this.regenerations.delete(id);
       this.returnedAt.delete(id);
       this.checkedRules.delete(id);
+      this.salesCache.delete(id);
       // uma mensagem automática que ainda está em conferência não pode sair depois
       this.bumpEpoch(id);
     }

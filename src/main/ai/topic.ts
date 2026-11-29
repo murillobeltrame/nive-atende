@@ -14,6 +14,7 @@ const SYSTEM = [
   "É da loja: produtos, preços, estoque, fotos, reservas, pedidos, entregas, horário, endereço, formas de pagamento, crediário, contas e parcelas, trocas, reclamações, ou cumprimento/pergunta de alguém que parece cliente.",
   "NÃO é da loja: família, amigos, namoro, combinados pessoais, piadas, correntes, assuntos de trabalho do dono com fornecedores, representantes, contador ou funcionários, cobranças pessoais, spam.",
   "Use o histórico: se o dono vinha conversando de forma pessoal com esse contato, um 'oi' ou 'e aí' também é pessoal. Contato sem histórico que só cumprimenta conta como cliente.",
+  "'(conversa retomada em DD/MM)' marca uma volta depois de horas ou dias. Julgue o assunto do que veio depois da última marca: uma compra ou um atendimento antigo não torna da loja uma mensagem nova que é pessoal.",
   "Responda só com JSON: {\"loja\": true|false, \"motivo\": \"até 8 palavras\"}",
 ].join("\n");
 
