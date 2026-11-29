@@ -5,7 +5,8 @@ import type { Store } from "../store/db";
 import { prettyName } from "./format";
 import { saveCatalogIndex } from "./nicknames";
 
-const KEY = "catalogSummary";
+/** "2": o índice passou a ter os esgotados (monta de novo na primeira vez). */
+const KEY = "catalogSummary2";
 /** Depois disso, o resumo é atualizado em segundo plano. */
 const STALE_MS = 3 * 3_600_000;
 /** Sem resumo nenhum ainda: espera no máximo isso antes de responder sem ele. */
@@ -90,12 +91,12 @@ export class CatalogSummary {
         }
         const text = summarizeCatalog(all, partial);
         this.store.setKv(KEY, { at: this.now(), text } satisfies Cached);
-        // nomes de tudo que tem estoque: a IA reconhece apelidos e nomes escritos errado por aqui
+        // todos os nomes, inclusive os esgotados: sem eles, a IA trocava o produto pedido por outro com estoque
         saveCatalogIndex(
           this.store,
           all
-            .filter((p) => p.active && inStock(p))
-            .map((p) => ({ id: p.id, nome: prettyName(p.description), marca: p.brand?.trim() || null, tipo: productKind(p) })),
+            .filter((p) => p.active)
+            .map((p) => ({ id: p.id, nome: prettyName(p.description), marca: p.brand?.trim() || null, tipo: productKind(p), ...(inStock(p) ? {} : { esgotado: true }) })),
           this.now(),
         );
         return text;

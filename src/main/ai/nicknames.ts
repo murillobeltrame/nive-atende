@@ -91,6 +91,11 @@ export function listNicknames(store: Store): ProductNickname[] {
   return store.getKv<ProductNickname[]>(KEY) ?? [];
 }
 
+/** Apelidos em que a IA pode confiar: os da loja e os aprendidos com confirmação. */
+export function trustedNicknames(store: Store): ProductNickname[] {
+  return listNicknames(store).filter((n) => n.origem === "loja" || n.confirmado);
+}
+
 function save(store: Store, list: ProductNickname[]): ProductNickname[] {
   const kept = list.slice(-MAX);
   store.setKv(KEY, kept);
@@ -120,7 +125,7 @@ export function addNickname(
   const list = listNicknames(store);
   const existing = list.find((n) => coreWords(n.apelido).join(" ") === key);
   if (existing && existing.origem === "loja" && input.origem === "ia") return existing;
-  const entry: ProductNickname = { apelido, termo, origem: input.origem, produtoId: input.produtoId ?? null, criadoEm: now };
+  const entry: ProductNickname = { apelido, termo, origem: input.origem, produtoId: input.produtoId ?? null, criadoEm: now, ...(input.origem === "ia" ? { confirmado: true } : {}) };
   save(store, [...list.filter((n) => n !== existing), entry]);
   return entry;
 }
@@ -144,6 +149,8 @@ export interface CatalogEntry {
   nome: string;
   marca: string | null;
   tipo: string;
+  /** Sem estoque: entra no índice só para a IA reconhecer o que o cliente pediu. */
+  esgotado?: boolean;
 }
 
 const INDEX_KEY = "catalogIndex";

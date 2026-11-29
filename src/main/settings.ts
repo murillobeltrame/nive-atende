@@ -37,7 +37,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   location: { name: "", address: "", latitude: null, longitude: null },
   personality: { storeName: "", tone: "proximo", emojis: true, signature: "", presentAsAssistant: false, context: "" },
   rules: [],
-  ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true },
+  ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true, webNicknames: true },
   audio: { transcribe: true, maxSeconds: 120 },
   app: { launchAtLogin: true, notify: "humano", sound: true, ownerAlertNumber: "", operatorName: "", dailySummary: true, dailySummaryHour: 19 },
   termsAcceptedAt: null,

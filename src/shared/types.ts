@@ -195,6 +195,8 @@ export interface ProductNickname {
   origem: "loja" | "ia";
   produtoId: string | null;
   criadoEm: number;
+  /** Aprendido pela IA depois de o cliente confirmar o nome, ou conferido na web. */
+  confirmado?: boolean;
 }
 
 /** Regra escrita pelo lojista: "quando o cliente…" → a IA atende de um jeito ou chama a equipe. */
@@ -270,6 +272,8 @@ export interface AppSettings {
     historyMessages: number;
     /** Usa respostas recentes da equipe como exemplo do jeito da loja. */
     learnFromStore: boolean;
+    /** Pesquisa na web qual produto o cliente chamou por um apelido. */
+    webNicknames: boolean;
   };
   audio: { transcribe: boolean; maxSeconds: number };
   app: {

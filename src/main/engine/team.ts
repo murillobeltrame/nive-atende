@@ -89,6 +89,11 @@ const ASKS_NOTICE_RE = /\b(avis\w*|notific\w*)|\bme (cham|fal|mand|diz|diga|lemb
 const REFUSES_NOTICE_RE = /\b(nao|nem)\b[^,.;!?]*\b(avis|notific|cham|mand|quero|precisa)/;
 const ACCEPTS_RE = /^\W*(sim|s|ss|sss|quero|queria|pode|claro|isso|ok|okay|blz|beleza|aham|uhum|com certeza|por favor|pfv|pf|gostaria|aceito|fechado|combinado|bora|👍)(?=\W|$)/u;
 
+/** "Sim", "isso", "pode"… */
+export function accepts(text: string): boolean {
+  return ACCEPTS_RE.test(plain(text));
+}
+
 /**
  * O cliente pediu para ser avisado quando o produto chegar, ou aceitou a oferta da loja.
  * `recent`: últimas falas dele, da mais antiga para a mais nova; `lastStore`: a última mensagem da loja

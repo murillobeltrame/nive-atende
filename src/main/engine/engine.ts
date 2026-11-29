@@ -19,8 +19,9 @@ import {
   splitVisit,
   type Visit,
 } from "./visit";
-import { catalogIndex } from "../ai/nicknames";
-import { activeModel, transcribeModelFor } from "../../shared/ai-catalog";
+import { catalogIndex, coreWords, matchNicknames, trustedNicknames, wordsMatch } from "../ai/nicknames";
+import { looksLikeNickname, namesProduct, searchNicknameOnWeb, type WebProduct } from "../ai/nickname-search";
+import { activeModel, modelFor, transcribeModelFor, WEB_SEARCH_USD, webSearchProvider } from "../../shared/ai-catalog";
 import { normalizeName } from "../nive/client";
 
 /** Palavras comuns em nomes de produto que não identificam um item. */
@@ -40,6 +41,7 @@ import type { Transcoder } from "../audio/transcode";
 import { CPF_SESSION_TTL_MS, IdentityService } from "./identity";
 import { extractCustomerMoneyValues, extractMoneyValues, formatBRL, guardText } from "./guard";
 import {
+  accepts,
   acceptsCancel,
   asksAboutOtherPerson,
   asksForMore,
@@ -47,10 +49,12 @@ import {
   chasesTeam,
   claimsReservation,
   customerDroppedIt,
+  isQuestion,
   isTeamOnly,
   mustReply,
   promisesAction,
   promisesTeam,
+  splitSentences,
   wantsStockNotice,
 } from "./team";
 import { localDay } from "../store/db";
@@ -236,7 +240,7 @@ function hhmmToMinutes(v: string): number {
   return (h ?? 0) * 60 + (m ?? 0);
 }
 
-const TOOL_NAMES_RE = /\s*\(?\b(buscar_produto|ver_promocoes|ver_catalogo|calcular_total|aprender_apelido|mostrar_foto_produto|reservar_produto|identificar_cliente|confirmar_data_nascimento|consultar_contas|avisar_quando_chegar|anotar_preferencia|transferir_para_humano|resolvido_sem_equipe|ver_formas_pagamento|cancelar_reserva|enviar_localizacao|mensagens_automaticas)\b(\([^)]*\))?\)?\.?/g;
+const TOOL_NAMES_RE = /\s*\(?\b(buscar_produto|pesquisar_apelido|ver_promocoes|ver_catalogo|calcular_total|aprender_apelido|mostrar_foto_produto|reservar_produto|identificar_cliente|confirmar_data_nascimento|consultar_contas|avisar_quando_chegar|anotar_preferencia|transferir_para_humano|resolvido_sem_equipe|ver_formas_pagamento|cancelar_reserva|enviar_localizacao|mensagens_automaticas)\b(\([^)]*\))?\)?\.?/g;
 
 /** Texto final da IA para o WhatsApp, sem nome de ferramenta que ela às vezes escreve na resposta. */
 export function cleanReply(text: string): string {
@@ -1690,6 +1694,74 @@ export class Engine extends EventEmitter<EngineEvents> {
     return salesOfTalkedProducts(hit.sales, messages);
   }
 
+  // ---------------------------------------------------------------- apelidos pesquisados na web
+  private canSearchWeb(): boolean {
+    return this.s.ai.webNicknames !== false && Boolean(this.deps.ai.webSearch) && webSearchProvider(this.s) !== null;
+  }
+
+  /** O que a última pesquisa deste atendimento achou na loja (null = ainda não pesquisou). */
+  private nicknameFound(conversationId: string): string[] | null {
+    const v = this.deps.store.getKv<{ at: number; ids: string[] }>(`nicknameFound:${conversationId}`);
+    return v && this.now() - v.at < NEW_VISIT_GAP_MS ? v.ids : null;
+  }
+
+  /** Nas últimas falas, o cliente usou um apelido que a loja não conhece e ninguém pesquisou ainda. */
+  private needsNicknameSearch(conversationId: string, state: ToolRunState): boolean {
+    if (state.nicknameSearched || state.sideEffect || state.handoffReason || state.noReply) return false;
+    const asked = this.visit(conversationId)
+      .current.filter((m) => m.origin === "consumidor")
+      .slice(-3)
+      .filter((m) => looksLikeNickname(m.transcript ?? m.text ?? ""))
+      .at(-1);
+    if (!asked) return false;
+    const searched = this.deps.store.getKv<number>(`nicknameAsked:${conversationId}`) ?? 0;
+    return searched < asked.createdAt && !matchNicknames(trustedNicknames(this.deps.store), asked.transcript ?? asked.text ?? "").length;
+  }
+
+  private async searchNickname(conversationId: string, apelido: string, tipo: string): Promise<WebProduct[] | null> {
+    const p = webSearchProvider(this.s);
+    const ai = this.deps.ai;
+    if (!this.canSearchWeb() || !p || !ai.webSearch) return null;
+    const store = this.deps.store;
+    // conta como pesquisado mesmo se falhar: não fica insistindo na mesma mensagem
+    store.setKv(`nicknameAsked:${conversationId}`, this.now());
+    const model = modelFor(this.s, p);
+    try {
+      return await searchNicknameOnWeb(
+        {
+          store,
+          now: this.now,
+          search: (input) => ai.webSearch!(model, input),
+          onUsage: (r) => {
+            const cost = estimateChatCost(model, r.inputTokens, r.outputTokens) + r.searches * WEB_SEARCH_USD;
+            store.addUsage(this.now(), { inputTokens: r.inputTokens, outputTokens: r.outputTokens, costUsd: cost });
+            const c = store.getConversation(conversationId);
+            if (c) store.updateConversation(conversationId, { costUsd: c.costUsd + cost });
+          },
+        },
+        apelido,
+        tipo,
+      );
+    } catch (e) {
+      this.log("warn", "a pesquisa do apelido na web falhou", e);
+      return null;
+    }
+  }
+
+  /**
+   * O apelido só é guardado quando a loja perguntou com o nome E o apelido ("É o Atheeri, o da abelhinha?") e o
+   * cliente confirmou. "Sim" para a foto ou para separar não vale. Se a web apontou outro produto, também não.
+   */
+  private nicknameConfirmed(conversationId: string, apelido: string, product: NiveProduct): boolean {
+    const found = this.nicknameFound(conversationId);
+    // [] = a web achou qual é, mas a loja não tem: nenhum produto daqui pode ficar com o apelido
+    if (found && !found.includes(product.id)) return false;
+    const turn = this.currentTurn(conversationId);
+    if (!turn.lastStore || !turn.current.some((t) => accepts(t))) return false;
+    const nick = coreWords(apelido);
+    return splitSentences(turn.lastStore).some((s) => isQuestion(s) && namesProduct(s, product.description, product.brand) && wordsMatch(nick, coreWords(s)));
+  }
+
   /** A resposta pergunta quantas unidades, mas o produto só tem 1 disponível. Devolve o nome dele. */
   private async needlessQuantity(conversationId: string, reply: string, state: ToolRunState): Promise<string | null> {
     if (!asksQuantity(reply)) return null;
@@ -1780,7 +1852,8 @@ export class Engine extends EventEmitter<EngineEvents> {
       storeExamples: this.storeExamples(),
       customerNotes: greeted ? [] : this.getCustomerNotes(conversationId),
       catalogSummary: await this.catalog.get(),
-      nicknames: listNicknames(store),
+      nicknames: trustedNicknames(store),
+      webNicknames: this.canSearchWeb(),
       reservations: greeted ? undefined : this.reservationContext(conversationId),
       autoMessagesOff: this.autoMessagesOff(conversationId),
       canSkipReply: canSkip,
@@ -1797,11 +1870,12 @@ export class Engine extends EventEmitter<EngineEvents> {
     if (extraInstruction) messages.push({ role: "system", content: extraInstruction });
     // assunto que a loja quer atender pessoalmente: a IA não reserva nada nessa resposta
     const teamOnly = Boolean(opts.rules?.some((r) => r.action === "chamar"));
-    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip)
+    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip, this.canSearchWeb())
       .filter((t) => !teamOnly || t.name !== "reservar_produto")
       // sem pedido, não há o que consultar (a não ser que uma regra da loja valha para o cumprimento)
       .filter(() => !greeted || Boolean(opts.rules?.length));
     let quantityChecked = false;
+    let nicknameAsked = false;
     const state = newRunState();
     let inTok = 0;
     let outTok = 0;
@@ -1818,6 +1892,17 @@ export class Engine extends EventEmitter<EngineEvents> {
       outTok += res.outputTokens;
       if (!res.toolCalls.length || last) {
         reply = res.content ? cleanReply(res.content) || null : null;
+        // pediu por apelido e a IA ia responder sem pesquisar: pesquisa antes
+        if (reply && !last && !nicknameAsked && tools.some((t) => t.name === "pesquisar_apelido") && this.needsNicknameSearch(conversationId, state)) {
+          nicknameAsked = true;
+          state.photos = [];
+          reply = null;
+          messages.push({
+            role: "system",
+            content: "Seu rascunho não foi enviado: o cliente pediu um produto por apelido ou pela aparência, e você ainda não confirmou qual é. Use pesquisar_apelido agora e só depois responda.",
+          });
+          continue;
+        }
         // perguntou a quantidade de algo que só tem 1: refaz só o texto, uma vez
         const single = reply && !last && !quantityChecked ? await this.needlessQuantity(conversationId, reply, state) : null;
         if (single) {
@@ -1854,6 +1939,9 @@ export class Engine extends EventEmitter<EngineEvents> {
             identity: this.identity,
             now: this.now,
             offered: this.getOffered(conversationId),
+            searchNickname: (apelido, tipo) => this.searchNickname(conversationId, apelido, tipo),
+            nicknameFound: (ids) => store.setKv(`nicknameFound:${conversationId}`, { at: this.now(), ids }),
+            nicknameConfirmed: (apelido, product) => this.nicknameConfirmed(conversationId, apelido, product),
             addNote: (note) => !readOnly && this.addCustomerNote(conversationId, note),
             learnNickname: (apelido, termo, productId) =>
               !readOnly && Boolean(addNickname(store, { apelido, termo, origem: "ia", produtoId: productId }, this.now())),

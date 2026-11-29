@@ -155,6 +155,17 @@ export function transcriptionProvider(s: AppSettings): AiProviderId | null {
   return null;
 }
 
+/** Preço de cada pesquisa na web na OpenAI e na Anthropic (US$ 10 por mil), além do texto lido. */
+export const WEB_SEARCH_USD = 0.01;
+
+/** Quem pesquisa na web. O Gemini fica de fora: as regras dele não permitem este uso. null = nenhuma disponível. */
+export function webSearchProvider(s: AppSettings): "openai" | "anthropic" | null {
+  const p = activeProvider(s);
+  if (p !== "gemini" && hasKey(s, p)) return p;
+  if (hasKey(s, "openai")) return "openai";
+  return hasKey(s, "anthropic") ? "anthropic" : null;
+}
+
 /** Acha o modelo no catálogo pelo id exato ou por versão datada (ex.: gpt-6-luna-2026-09-22). */
 export function findModel(id: string): (CatalogModel & { provider: AiProviderId }) | null {
   const clean = id.trim().replace(/^models\//, "");

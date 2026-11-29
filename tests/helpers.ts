@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS } from "../src/main/settings";
 import type { AppSettings, DeepPartial } from "../src/shared/types";
 import { deepMerge } from "../src/main/settings";
 import type { NiveApi, NiveCustomer, NiveProduct, NiveSale, NiveStatement, NivePaymentMethod, NivePromotion } from "../src/main/nive/client";
-import type { AiChatResult, AiMessage, AiProvider, AiToolDef } from "../src/main/ai/openai";
+import type { AiChatResult, AiMessage, AiProvider, AiToolDef, AiWebSearch, AiWebSearchResult } from "../src/main/ai/openai";
 import type { SendResult, WhatsAppGateway } from "../src/main/evolution/client";
 import type { InboundMessage } from "../src/main/evolution/parse";
 import { Engine } from "../src/main/engine/engine";
@@ -199,6 +199,17 @@ export class FakeAi implements AiProvider {
     const step = this.steps.shift();
     if (!step) return { content: "Certo!", toolCalls: [], inputTokens: 10, outputTokens: 5 };
     return typeof step === "function" ? step(messages, tools) : step;
+  }
+  /** Pesquisa na web (desligada por padrão: ligue com useWeb). */
+  webSearch?: (model: string, input: AiWebSearch) => Promise<AiWebSearchResult>;
+  webSeen: AiWebSearch[] = [];
+  useWeb(answer: unknown, searches = 1): this {
+    this.webSearch = async (_model, input) => {
+      this.webSeen.push(input);
+      if (answer instanceof Error) throw answer;
+      return { text: typeof answer === "string" ? answer : JSON.stringify({ produtos: answer }), inputTokens: 1000, outputTokens: 50, searches };
+    };
+    return this;
   }
   async transcribe(): Promise<string> {
     if (this.transcribeError) throw this.transcribeError;

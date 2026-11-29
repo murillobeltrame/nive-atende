@@ -880,6 +880,12 @@ function AiSection({ settings, onSettings }: Pick<Props, "settings" | "onSetting
               onChange={(v) => setAi({ ...ai, learnFromStore: v })}
               hint="A IA usa as últimas respostas que você e sua equipe mandaram (pelo app ou celular) como exemplo do jeito da loja. Valores e números são removidos."
             />
+            <Check
+              label="Pesquisar apelidos na web"
+              checked={ai.webNicknames ?? true}
+              onChange={(v) => setAi({ ...ai, webNicknames: v })}
+              hint="Se o cliente pedir “o perfume da abelhinha”, a IA descobre o nome antes de responder. Usa a OpenAI ou o Claude: cerca de US$ 0,01 por pesquisa, mais o uso da IA. Com o Gemini, precisa da chave de um deles."
+            />
           </div>
         </div>
       </div>
@@ -1476,7 +1482,7 @@ function NicknamesSection() {
               <li key={n.apelido}>
                 <span>
                   <b>“{n.apelido}”</b> → {n.termo}
-                  {n.origem === "ia" && <small style={{ color: "var(--muted)" }}> · aprendido numa conversa</small>}
+                  {n.origem === "ia" && <small style={{ color: "var(--muted)" }}> · {n.confirmado ? "aprendido numa conversa" : "sem confirmação: a IA não usa"}</small>}
                 </span>
                 <button
                   className="icon-btn sm"

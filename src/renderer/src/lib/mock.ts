@@ -146,7 +146,7 @@ export function createMockApi(): NiveAtendeApi {
       { id: "r1", when: "pedir orçamento para festa ou evento", action: "chamar", instruction: "Diga que um vendedor já vai montar o orçamento.", active: true },
       { id: "r2", when: "perguntar sobre entrega", action: "atender", instruction: "Pergunte o bairro e diga que a taxa depende da região.", active: true },
     ],
-    ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true },
+    ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true, webNicknames: true },
     audio: { transcribe: true, maxSeconds: 120 },
     app: { launchAtLogin: true, notify: "humano", sound: true, ownerAlertNumber: "", operatorName: "Murillo", dailySummary: true, dailySummaryHour: 19 },
     termsAcceptedAt: params.get("terms") === "0" ? null : now - 86_400_000,

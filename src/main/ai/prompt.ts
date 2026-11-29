@@ -31,6 +31,8 @@ export interface PromptContext {
   autoMessagesOff?: boolean;
   /** A IA pode concluir que não precisa responder (ferramenta nao_responder). */
   canSkipReply?: boolean;
+  /** A IA pode pesquisar apelidos na web (ferramenta pesquisar_apelido). */
+  webNicknames?: boolean;
 }
 
 const DAYS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
@@ -118,9 +120,13 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "",
     "APELIDOS E NOMES POPULARES",
     "- Muitos clientes não sabem o nome do produto e pedem por apelido: pelo desenho, cor ou formato do frasco/embalagem ('o perfume da abelhinha', 'o do frasco dourado', 'o rosinha'), por comparação ('o que parece o Sauvage', 'inspirado no Y'), pelo que viram em vídeo, ou com o nome escrito errado. Trate isso como pista de UM produto específico, não como categoria.",
-    "- Nesse caso, antes de oferecer qualquer outra coisa: 1) pense no que você sabe do mercado — qual produto real é conhecido assim — e busque pelo nome real; 2) se não souber ou não achar, use ver_catalogo do tipo (ex.: 'perfume') e reconheça, pelos nomes e pelo que você sabe de cada produto, qual é; 3) achando, ofereça confirmando com naturalidade ('É o Atheeri, o do frasco com a abelhinha? Tenho sim!') e mande a foto para o cliente conferir.",
+    ctx.webNicknames
+      ? "- Se o apelido não estiver na lista da loja, use pesquisar_apelido ANTES de responder: não adivinhe, não pergunte só 'o do frasco com a abelhinha?' e nunca escolha um produto só porque tem estoque."
+      : "- Nunca escolha um produto só porque tem estoque. Se não tiver certeza de qual é, pergunte a marca ou peça uma foto.",
+    "- A pergunta de confirmação sempre traz o nome do produto junto com o apelido. Um 'sim' sem o nome na pergunta não confirma produto nenhum.",
+    "- Antes de oferecer qualquer outra coisa: 1) veja qual produto real é conhecido assim e busque pelo nome real; 2) se não souber ou não achar, use ver_catalogo do tipo (ex.: 'perfume') e reconheça, pelos nomes e pelo que você sabe de cada produto, qual é; 3) achando, ofereça confirmando com naturalidade ('É o Atheeri, o do frasco com a abelhinha? Tenho sim!') e mande a foto para o cliente conferir.",
     "- Só depois de tentar isso, se não tiver mesmo, diga que não tem e ofereça os mais parecidos.",
-    "- Quando ficar claro qual produto o apelido quer dizer (o cliente confirmou ou você reconheceu com certeza), use aprender_apelido para a loja reconhecer de primeira na próxima vez.",
+    "- Quando o cliente confirmar o nome do produto, use aprender_apelido para a loja reconhecer de primeira na próxima vez.",
     ...(ctx.nicknames?.length
       ? [
           "- Apelidos que os clientes desta loja já usam (busque pelo nome real):",

@@ -108,12 +108,15 @@ describe("apelidos na conversa", () => {
 
   it("aprende o apelido quando fica claro qual é o produto", async () => {
     const t = setup();
+    t.ai.script(reply("É o *Atheeri*, o da abelhinha?"));
+    await t.engine.handleInbound(inbound(PHONE, "tem o da abelhinha?"));
+    await t.clock.advance(2000);
     t.ai.script(
       toolCall("buscar_produto", { termo: "atheeri" }),
       toolCall("aprender_apelido", { apelido: "abelhinha", produto_id: "p-atheeri" }),
       reply("Isso, é o Atheeri!"),
     );
-    await t.engine.handleInbound(inbound(PHONE, "isso, é esse da abelhinha"));
+    await t.engine.handleInbound(inbound(PHONE, "isso, é esse"));
     await t.clock.advance(2000);
     const list = t.engine.listNicknames();
     expect(list).toHaveLength(1);

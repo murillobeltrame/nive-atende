@@ -8,7 +8,8 @@ import { formatBRL, guardText } from "../engine/guard";
 import { isTeamOnly, plain } from "../engine/team";
 import { prettyName } from "./format";
 import { ONE_UNIT_HINT, onlyOneAvailable } from "../engine/visit";
-import { catalogIndex, coreWords, filterCatalog, fuzzySearch, listNicknames, matchNicknames } from "./nicknames";
+import { catalogIndex, coreWords, filterCatalog, fuzzySearch, matchNicknames, trustedNicknames } from "./nicknames";
+import { isWebProduct, type WebProduct } from "./nickname-search";
 
 export const TOOL_DEFS: Record<string, AiToolDef> = {
   buscar_produto: {
@@ -46,7 +47,7 @@ export const TOOL_DEFS: Record<string, AiToolDef> = {
   ver_catalogo: {
     name: "ver_catalogo",
     description:
-      "Lista os NOMES de todos os produtos com estoque de um tipo e/ou marca (sem preço). Use quando o cliente chamar um produto por apelido, " +
+      "Lista os NOMES dos produtos de um tipo e/ou marca (sem preço), com estoque e esgotados. Use quando o cliente chamar um produto por apelido, " +
       "pelo jeito do frasco/embalagem ('o da abelhinha', 'o do frasco dourado'), por comparação ('parecido com o X') ou com o nome errado, e a busca direta não trouxer o produto: " +
       "leia os nomes e use o que você sabe de cada um (frasco, cor, cheiro, fama) para reconhecer qual é. Depois use buscar_produto com o nome escolhido para ver preço e estoque.",
     parameters: {
@@ -59,11 +60,26 @@ export const TOOL_DEFS: Record<string, AiToolDef> = {
       additionalProperties: false,
     },
   },
+  pesquisar_apelido: {
+    name: "pesquisar_apelido",
+    description:
+      "Pesquisa na web qual produto real é conhecido por um apelido ou pela aparência ('abelhinha', 'frasco dourado') e confere se a loja tem, inclusive esgotado. " +
+      "Use ANTES de dizer qual é o produto, quando ele não estiver nos apelidos da loja. Mande só o apelido e o tipo, nunca nome, telefone ou outro dado do cliente.",
+    parameters: {
+      type: "object",
+      properties: {
+        apelido: { type: "string", description: "Só o apelido ou a aparência, ex.: 'abelhinha', 'frasco com abelha dourada'" },
+        tipo: { type: "string", description: "Tipo de produto, ex.: 'perfume árabe'. Vazio se não souber." },
+      },
+      required: ["apelido", "tipo"],
+      additionalProperties: false,
+    },
+  },
   aprender_apelido: {
     name: "aprender_apelido",
     description:
       "Guarda um apelido que o cliente usou para um produto (ex.: 'abelhinha' para o Atheeri), para a loja reconhecer de primeira nas próximas conversas. " +
-      "Use só quando ficou claro qual é o produto (o cliente confirmou, ou ele pediu com o apelido e você reconheceu com certeza). Não use para nomes genéricos como 'perfume' ou 'shampoo'.",
+      "Use só quando o cliente confirmou o nome do produto numa pergunta sua com o nome e o apelido ('É o Atheeri, o da abelhinha?'). Aceitar a foto ou a reserva não confirma o apelido. Não use para nomes genéricos como 'perfume' ou 'shampoo'.",
     parameters: {
       type: "object",
       properties: {
@@ -240,6 +256,7 @@ const ACTIVITY: Record<string, string> = {
   ver_promocoes: "Conferindo as promoções da loja…",
   calcular_total: "Calculando o total…",
   ver_catalogo: "Conferindo o catálogo da loja…",
+  pesquisar_apelido: "Pesquisando o apelido na web…",
   aprender_apelido: "Anotando o apelido do produto…",
   mostrar_foto_produto: "Separando a foto do produto…",
   reservar_produto: "Reservando o produto no sistema…",
@@ -257,8 +274,9 @@ const ACTIVITY: Record<string, string> = {
   avisar_quando_chegar: "Registrando o aviso de chegada…",
 };
 
-export function toolsFor(settings: AppSettings, readOnly = false, triage = false, hasLocation = false, canSkip = false): AiToolDef[] {
+export function toolsFor(settings: AppSettings, readOnly = false, triage = false, hasLocation = false, canSkip = false, web = false): AiToolDef[] {
   const names = ["buscar_produto", "ver_promocoes", "ver_catalogo", "calcular_total"];
+  if (web) names.push("pesquisar_apelido");
   if (!readOnly) names.push("mostrar_foto_produto", "reservar_produto", "cancelar_reserva", "mensagens_automaticas");
   if (settings.accounts.enabled) {
     names.push("consultar_contas");
@@ -285,6 +303,12 @@ export interface ToolContext {
   offered?: Set<string>;
   /** Registra "avise-me quando chegar". */
   addWaitlist?: (productId: string, description: string) => void;
+  /** Produtos que a web liga ao apelido ([] = nada confirmado; null = não deu para pesquisar). */
+  searchNickname?: (apelido: string, tipo: string) => Promise<WebProduct[] | null>;
+  /** Guarda o que a pesquisa achou na loja (produtos que podem receber o apelido nesta conversa). */
+  nicknameFound?: (productIds: string[]) => void;
+  /** O cliente confirmou que o apelido é deste produto? */
+  nicknameConfirmed?: (apelido: string, product: NiveProduct) => boolean;
   /** Guarda um apelido de produto para a loja toda (não existe no modo só leitura). */
   learnNickname?: (apelido: string, termo: string, productId: string) => boolean;
   /** Guarda uma preferência do cliente para as próximas conversas. */
@@ -356,6 +380,8 @@ export interface ToolRunState {
   noReply?: string | null;
   /** Enviar o pino da localização da loja depois da resposta. */
   sendLocation?: boolean;
+  /** A IA já pesquisou o apelido na web nesta rodada. */
+  nicknameSearched?: boolean;
 }
 
 export function newRunState(): ToolRunState {
@@ -515,7 +541,7 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         for (const p of list) if (p && p.active && !found.has(p.id)) found.set(p.id, p);
       };
       // 1) apelidos conhecidos ("abelhinha" → Atheeri) vêm primeiro
-      const apelidos = matchNicknames(listNicknames(ctx.store), termo).slice(0, 3);
+      const apelidos = matchNicknames(trustedNicknames(ctx.store), termo).slice(0, 3);
       for (const a of apelidos) {
         if (a.produtoId) add([await ctx.nive.getProduct(a.produtoId).catch(() => null)]);
         add(await ctx.nive.searchProducts(a.termo, 5));
@@ -604,7 +630,11 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
         }),
         ...(soldOut.length
           ? {
-              esgotados: soldOut.slice(0, 5).map(({ p }) => ({ produto_id: p.id, nome: prettyName(p.description) })),
+              esgotados: soldOut.slice(0, 5).map(({ p }) => {
+                // o cliente pode confirmar o apelido de um produto que acabou
+                state.products.set(p.id, p);
+                return { produto_id: p.id, nome: prettyName(p.description) };
+              }),
               obs_esgotados:
                 ctx.settings.attendance.backInStock !== false
                   ? "Esgotados: não ofereça. Se o cliente perguntar exatamente por um deles, diga que acabou, sugira uma alternativa com estoque e PERGUNTE se ele quer ser avisado quando chegar. Só use avisar_quando_chegar depois que ele pedir ou aceitar."
@@ -671,11 +701,61 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       const MAX = 200;
       return {
         total: list.length,
-        produtos: list.slice(0, MAX).map((e) => ({ produto_id: e.id, nome: e.nome, ...(e.marca ? { marca: e.marca } : {}) })),
+        produtos: list.slice(0, MAX).map((e) => ({ produto_id: e.id, nome: e.nome, ...(e.marca ? { marca: e.marca } : {}), ...(e.esgotado ? { esgotado: true } : {}) })),
         ...(list.length > MAX ? { obs: `Mostrando ${MAX} de ${list.length}. Filtre pela marca ou por um tipo mais específico para ver o resto.` } : {}),
         instrucao:
-          "Reconheça pelo que você sabe de cada produto qual o cliente quis dizer. Achando, use buscar_produto com o nome para ver preço e estoque, " +
+          "Reconheça qual o cliente quis dizer. Os esgotados estão na lista só para isso: se for um deles, diga que é esse e que acabou, sem trocar por outro. Não reconheceu com certeza, não escolha um parecido: pergunte. Achando, use buscar_produto com o nome para ver preço e estoque, " +
           "e ofereça confirmando com naturalidade (ex.: 'É o Atheeri, o do frasco com a abelhinha?'), com a foto se tiver.",
+      };
+    }
+
+    case "pesquisar_apelido": {
+      state.nicknameSearched = true;
+      const found = await ctx.searchNickname?.(str(args.apelido), str(args.tipo)).catch(() => null);
+      const ask =
+        "Não diga que é um produto da loja nem apresente outro no lugar. Pergunte se o cliente lembra a marca ou o nome, ou se pode mandar uma foto. Não diga que pesquisou.";
+      if (!found) {
+        state.actions.push({ label: "Não deu para pesquisar o apelido na web", kind: "info" });
+        return { resultado: "SEM_PESQUISA", instrucao: ask };
+      }
+      if (!found.length) {
+        state.actions.push({ label: "Pesquisou o apelido na web → nada confirmado", kind: "info" });
+        return { resultado: "NAO_CONFIRMADO", instrucao: ask };
+      }
+      const index = catalogIndex(ctx.store);
+      const produtos = [];
+      const ids: string[] = [];
+      for (const web of found) {
+        const list = new Map<string, NiveProduct>();
+        for (const p of await ctx.nive.searchProducts(web.nome, 10)) if (p.active) list.set(p.id, p);
+        for (const e of index.filter((x) => isWebProduct(web, x.nome) && !list.has(x.id)).slice(0, 5)) {
+          const p = await ctx.nive.getProduct(e.id).catch(() => null);
+          if (p?.active) list.set(p.id, p);
+        }
+        const na_loja = [];
+        for (const p of [...list.values()].filter((x) => isWebProduct(web, `${x.description} ${x.brand ?? ""}`)).slice(0, 5)) {
+          const left = p.variants.map((v) => v.stockQty - ctx.store.reservedQuantity(v.id, ctx.now(), ctx.conversationId));
+          const available = !p.tracksStock || left.some((q) => q >= 1);
+          if (!ids.includes(p.id)) ids.push(p.id);
+          state.products.set(p.id, p);
+          addMoney(state, p.priceCash);
+          na_loja.push({ produto_id: p.id, nome: prettyName(p.description), preco: formatBRL(p.priceCash), situacao: available ? "com estoque" : "ESGOTADO" });
+        }
+        produtos.push({ nome_na_web: `${web.nome} ${web.marca}`.trim(), na_loja });
+      }
+      ctx.nicknameFound?.(ids);
+      state.searched = true;
+      state.actions.push({
+        label: `Pesquisou o apelido na web → ${found.map((w) => w.nome).join(", ").slice(0, 80)} (${ids.length ? `${ids.length} na loja` : "a loja não tem"})`,
+        kind: "info",
+      });
+      return {
+        produtos,
+        instrucao:
+          "É o provável, do mais ao menos provável. Confirme dizendo o NOME e o apelido na mesma pergunta ('É o *Atheeri*, o da abelhinha?'), sem dizer que pesquisou. " +
+          (ids.length
+            ? "Se estiver ESGOTADO, diga que é esse e que acabou. Outro produto só como alternativa, deixando claro que é outro."
+            : "A loja não tem esse produto: diga que não tem. Outro produto só como alternativa, deixando claro que é outro."),
       };
     }
 
@@ -690,6 +770,8 @@ export async function runTool(name: string, rawArgs: string, ctx: ToolContext, s
       const own = new Set(coreWords(`${nome} ${p.brand ?? ""} ${p.category ?? ""} perfume colonia body splash produto`));
       const meaningful = coreWords(apelido).filter((w) => !own.has(w));
       if (!meaningful.length || /\d[\d\s.()-]{5,}\d/.test(apelido) || !guardText(apelido).safeText.trim()) return { resultado: "IGNORADO" };
+      if (ctx.nicknameConfirmed && !ctx.nicknameConfirmed(apelido, p))
+        return { resultado: "FALTA_CONFIRMAR", instrucao: "Nada foi guardado. Antes, o cliente precisa confirmar uma pergunta sua com o nome do produto e o apelido. Não diga que anotou." };
       const ok = ctx.learnNickname?.(guardText(apelido).safeText, nome, p.id) ?? false;
       if (ok) state.actions.push({ label: `Aprendeu o apelido “${apelido}” → ${nome}`, kind: "info" });
       return { resultado: ok ? "ANOTADO" : "IGNORADO", instrucao: "Continue a conversa normalmente, sem dizer que anotou." };

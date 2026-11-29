@@ -59,7 +59,23 @@ export interface AiChatResult {
   raw?: unknown;
 }
 
+/** Pergunta que precisa de pesquisa na web (nunca leva dados do cliente). */
+export interface AiWebSearch {
+  system: string;
+  query: string;
+}
+
+export interface AiWebSearchResult {
+  text: string;
+  inputTokens: number;
+  outputTokens: number;
+  /** Quantas pesquisas foram feitas (cada uma é cobrada à parte). */
+  searches: number;
+}
+
 export interface AiProvider {
+  /** Pesquisa na web pela própria plataforma. Ausente: ela não oferece, ou as regras dela não permitem este uso. */
+  webSearch?(model: string, input: AiWebSearch): Promise<AiWebSearchResult>;
   chat(model: string, messages: AiMessage[], tools: AiToolDef[]): Promise<AiChatResult>;
   transcribe(model: string, audio: Uint8Array, fileName: string): Promise<string>;
   listModels(): Promise<string[]>;
@@ -193,6 +209,32 @@ export class OpenAiProvider implements AiProvider {
         toolCalls,
         inputTokens: res.usage?.prompt_tokens ?? 0,
         outputTokens: res.usage?.completion_tokens ?? 0,
+      };
+    } catch (e) {
+      throw this.fail(e);
+    }
+  }
+
+  async webSearch(model: string, input: AiWebSearch): Promise<AiWebSearchResult> {
+    try {
+      const res = await this.client().responses.create({
+        model,
+        instructions: input.system,
+        input: input.query,
+        tools: [{ type: "web_search", search_context_size: "low" }],
+        tool_choice: "required",
+        max_output_tokens: this.opts.maxTokens,
+      });
+      return {
+        text: res.output_text ?? "",
+        inputTokens: res.usage?.input_tokens ?? 0,
+        outputTokens: res.usage?.output_tokens ?? 0,
+        // abrir uma página também aparece como chamada, mas só a pesquisa é cobrada
+        searches: res.output.filter((o) => {
+          if (o.type !== "web_search_call" || o.status === "failed") return false;
+          const action = (o as { action?: { type?: string } }).action;
+          return !action?.type || action.type === "search";
+        }).length,
       };
     } catch (e) {
       throw this.fail(e);

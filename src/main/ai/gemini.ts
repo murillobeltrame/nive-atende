@@ -1,7 +1,7 @@
 // Google Gemini pelo endereço compatível com a API da OpenAI (mesmo formato de mensagens e ferramentas).
 // A transcrição de áudio é feita mandando o áudio para o próprio modelo e pedindo o texto.
 import type OpenAI from "openai";
-import { OpenAiProvider } from "./openai";
+import { AiError, OpenAiProvider, type AiWebSearchResult } from "./openai";
 
 export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
 
@@ -18,6 +18,11 @@ export class GeminiProvider extends OpenAiProvider {
       // modelos com raciocínio gastam parte do limite pensando
       maxTokens: 8000,
     });
+  }
+
+  /** As regras do Google pedem as sugestões de busca junto com o resultado, o que não dá para fazer no WhatsApp. */
+  override async webSearch(): Promise<AiWebSearchResult> {
+    throw new AiError("A pesquisa na web não é feita com o Gemini.", "other");
   }
 
   override async transcribe(model: string, audio: Uint8Array, fileName: string): Promise<string> {

@@ -1,10 +1,10 @@
 // Escolhe a plataforma de IA conforme os ajustes do lojista: OpenAI, Anthropic (Claude) ou Google (Gemini).
 // O motor só conhece a interface AiProvider; trocar de plataforma não exige reiniciar o app.
 import type { AiProviderId, AppSettings } from "../../shared/types";
-import { activeProvider, modelFor, PROVIDERS, transcriptionProvider } from "../../shared/ai-catalog";
+import { activeProvider, modelFor, PROVIDERS, transcriptionProvider, webSearchProvider } from "../../shared/ai-catalog";
 import { AnthropicProvider } from "./anthropic";
 import { GeminiProvider } from "./gemini";
-import { AiError, OpenAiProvider, type AiChatResult, type AiMessage, type AiProvider, type AiToolDef } from "./openai";
+import { AiError, OpenAiProvider, type AiChatResult, type AiMessage, type AiProvider, type AiToolDef, type AiWebSearch, type AiWebSearchResult } from "./openai";
 
 export class AiRouter implements AiProvider {
   readonly providers: Record<AiProviderId, AiProvider>;
@@ -35,6 +35,14 @@ export class AiRouter implements AiProvider {
       );
     }
     return this.providers[p].transcribe(model, audio, fileName);
+  }
+
+  /** Pesquisa na web: a plataforma escolhida ou, com o Gemini, a OpenAI ou o Claude, se houver chave. */
+  webSearch(model: string, input: AiWebSearch): Promise<AiWebSearchResult> {
+    const p = webSearchProvider(this.settings());
+    const provider = p && this.providers[p];
+    if (!provider?.webSearch) return Promise.reject(new AiError("Nenhuma plataforma com pesquisa na web configurada.", "other"));
+    return provider.webSearch(model, input);
   }
 
   listModels(): Promise<string[]> {

@@ -1,11 +1,13 @@
 // Anthropic (Claude) pela API nativa de mensagens. Converte o formato comum (estilo OpenAI) para o do Claude:
 // instruções de sistema à parte, ferramentas como blocos tool_use / tool_result e fotos como blocos de imagem.
-import { AiError, classifyAiError, type AiChatResult, type AiMessage, type AiProvider, type AiToolCall, type AiToolDef } from "./openai";
+import { AiError, classifyAiError, type AiChatResult, type AiMessage, type AiProvider, type AiToolCall, type AiToolDef, type AiWebSearch, type AiWebSearchResult } from "./openai";
 
 export const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
 const ANTHROPIC_VERSION = "2023-06-01";
 const COMPANY = "Anthropic";
 const MAX_TOKENS = 8000;
+/** Uma pesquisa demorada pode pausar e precisar ser continuada. */
+const MAX_SEARCH_PAUSES = 2;
 
 type Block =
   | { type: "text"; text: string }
@@ -152,6 +154,31 @@ export class AnthropicProvider implements AiProvider {
       },
     });
     return fromClaudeResponse(body);
+  }
+
+  async webSearch(model: string, input: AiWebSearch): Promise<AiWebSearchResult> {
+    const messages: ClaudeMessage[] = [{ role: "user", content: [{ type: "text", text: input.query }] }];
+    const out: AiWebSearchResult = { text: "", inputTokens: 0, outputTokens: 0, searches: 0 };
+    for (let i = 0; i <= MAX_SEARCH_PAUSES; i++) {
+      const body = await this.request<
+        Parameters<typeof fromClaudeResponse>[0] & { stop_reason?: string; usage?: { server_tool_use?: { web_search_requests?: number } } }
+      >("/messages", {
+        method: "POST",
+        // versão básica: funciona em todos os modelos da lista, sem execução de código
+        body: { model, max_tokens: MAX_TOKENS, system: input.system, messages, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }] },
+      });
+      const r = fromClaudeResponse(body);
+      out.inputTokens += r.inputTokens;
+      out.outputTokens += r.outputTokens;
+      out.searches += body.usage?.server_tool_use?.web_search_requests ?? 0;
+      if (body.stop_reason !== "pause_turn") {
+        out.text = r.content ?? "";
+        return out;
+      }
+      // pausou: a resposta volta sem mudanças e a API continua de onde parou
+      messages.push({ role: "assistant", content: body.content ?? [] });
+    }
+    return out;
   }
 
   async transcribe(): Promise<string> {
