@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## v0.13.0 — 2026-11-29
+
+- **Vendedor amigo:** a IA é orientada a ajudar o cliente a escolher bem, mesmo que ele compre menos ou não compre agora. Isso inclui explicar por que recomenda um produto, citar um ponto fraco importante e avisar se a opção mais barata já resolve ou se nenhuma serve. Ela também é orientada a aceitar bem um "vou pensar", sem inventar pressa ou experiências nem empurrar outros produtos. São princípios, não frases prontas.
+- **O jeito da loja vale mais:** o tom, a Personalidade e as regras da loja têm prioridade. A IA é orientada a só usar um tratamento mais íntimo se a Personalidade pedir ou a equipe já falar assim. O Vendedor amigo vem ligado, e a conferência antes do envio também leva esse jeito em conta. Para desligar: Ajustes → Personalidade.
+- **Poucos emojis:** nas mensagens que a IA escreve, vai no máximo um emoji. Depois dele, pelo menos cinco mensagens da IA vão sem nenhum. Quem garante isso é o programa. Para não usar emojis, desligue "Usar emoji de vez em quando" em Ajustes → Personalidade. Se a resposta for só um emoji, ela é mantida para o cliente não ficar sem resposta.
+- **Textos fixos sem emoji:** saíram os emojis das mensagens fixas ao cliente e do resumo diário enviado ao dono. O que a equipe escreve e a sua mensagem de fora do horário não mudam.
+- **Créditos:** o Vendedor amigo adapta ideias de textos abertos, sem usar código deles. As fontes e as licenças estão em `docs/creditos.md`.
+
 ## v0.12.0 — 2026-11-29
 
 - **A IA entende a sua loja:** ela monta um perfil com o ramo, o que a loja vende, como atender e o que não combina. Para isso, usa os produtos do Nive ERP, a Personalidade e as regras da loja. O perfil é refeito quando eles mudam; se mudarem só os tipos de produto, pode levar até um dia. Veja em Ajustes → Personalidade. Se algo estiver errado, corrija o texto, salve e clique em **Analisar de novo**.
