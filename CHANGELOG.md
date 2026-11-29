@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## v0.7.0 — 2026-11-28
+
+- **Regras da loja:** em Ajustes → Regras, complete a frase "Quando o cliente…" do seu jeito e escolha o que acontece: **chamar a equipe** ou **a IA atende** seguindo a sua orientação. Dá para criar até 30 regras e editar, desligar ou remover cada uma.
+- **A IA confere pelo sentido:** antes de responder, ela compara as mensagens novas com as suas regras, considerando apelidos, gírias, erros de escrita, áudios transcritos e fotos. As proteções de preço, desconto e dados de clientes continuam valendo.
+- **Aviso no Nive ERP e no celular:** quando uma regra chama a equipe, o aviso aparece no ERP e vai para o Nive Mobile de quem tem acesso a vendas e ativou as notificações, mesmo com a loja fechada. Nessa resposta, a IA não faz reserva. Se o cliente continua no mesmo assunto, o aviso não se repete enquanto a pendência está aberta; se outra regra valer, sai um aviso novo.
+- **Na dúvida, a equipe é chamada:** se a IA estiver fora do ar, as mensagens esperam. Se a conferência não tiver uma resposta clara e houver uma regra de chamar a equipe ligada, ela é avisada.
+- **Quando as regras valem:** com o atendimento automático ligado e em conversas que ninguém da equipe assumiu. Cada conferência usa um pouco de crédito da IA; sem regra ligada, não há esse gasto.
+
 ## v0.6.0 — 2026-11-28
 
 - **Começou a digitar, você assumiu:** na primeira letra, a IA para naquela conversa, e a resposta que ela estava preparando é cancelada, se ainda não estiver sendo enviada. Vale também ao anexar um arquivo, gravar um áudio ou usar a sugestão da IA, aqui ou no Nive ERP (com o ERP atualizado). Pelo celular, a IA para quando a sua mensagem é enviada, porque o WhatsApp não avisa que você está digitando.
