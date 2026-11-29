@@ -1,9 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MapPreview } from "../components/MapPreview";
-import type { AiProviderId, AppSettings, ProductNickname, SecretKey, TestResult } from "../../../shared/types";
+import type { AiProviderId, AppSettings, ProductNickname, SecretKey, StoreRule, TestResult } from "../../../shared/types";
 import { PROVIDER_IDS, PROVIDERS, TIER_LABEL, TIER_ORDER, type CatalogModel } from "../../../shared/ai-catalog";
+import { MAX_RULE_INSTRUCTION, MAX_RULE_WHEN, MAX_RULES } from "../../../shared/rules";
 import {
   IconBag,
+  IconBell,
   IconChat,
   IconCheck,
   IconExternal,
@@ -12,10 +14,13 @@ import {
   IconGear,
   IconMic,
   IconMonitor,
+  IconPencil,
   IconPlug,
+  IconShield,
   IconSmile,
   IconSpark,
   IconTagLabel,
+  IconTrash,
   IconWallet,
   IconX,
 } from "../components/Icons";
@@ -26,6 +31,7 @@ export type SettingsSection =
   | "conexoes"
   | "ia"
   | "atendimento"
+  | "regras"
   | "reserva"
   | "contas"
   | "personalidade"
@@ -37,6 +43,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; icon: ReactNode }> =
   { id: "conexoes", label: "Conexões", icon: <IconPlug size={17} /> },
   { id: "ia", label: "Inteligência artificial", icon: <IconSpark size={17} /> },
   { id: "atendimento", label: "Atendimento", icon: <IconChat size={17} /> },
+  { id: "regras", label: "Regras", icon: <IconShield size={17} /> },
   { id: "reserva", label: "Reserva", icon: <IconBag size={17} /> },
   { id: "contas", label: "Contas dos clientes", icon: <IconWallet size={17} /> },
   { id: "personalidade", label: "Personalidade", icon: <IconSmile size={17} /> },
@@ -1273,6 +1280,148 @@ function LocationCard({ settings, onSettings }: Pick<Props, "settings" | "onSett
   );
 }
 
+const newRule = (): StoreRule => ({ id: crypto.randomUUID(), when: "", action: "chamar", instruction: "", active: true });
+
+/** Regras do lojista: "quando o cliente…" → chama a equipe ou a IA atende do jeito dele. */
+function RulesSection({ settings, onSettings }: Pick<Props, "settings" | "onSettings">) {
+  const rules = settings.rules ?? [];
+  const [d, setD] = useState<StoreRule>(newRule);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const editing = rules.some((r) => r.id === d.id);
+  const ready = Boolean(d.when.trim() && (d.action === "chamar" || d.instruction.trim()));
+  const save = async (next: StoreRule[]): Promise<boolean> => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSettings(await api.saveSettings({ rules: next }));
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className="card">
+        <h2 className="card-title">{editing ? "Editar regra" : "Nova regra"}</h2>
+        <div className="stack">
+          <label className="field">
+            <span>Quando o cliente…</span>
+            <textarea
+              className="textarea"
+              rows={2}
+              maxLength={MAX_RULE_WHEN}
+              value={d.when}
+              placeholder="ex.: pedir orçamento para festa ou evento"
+              onChange={(e) => setD({ ...d, when: e.target.value })}
+            />
+            <small>Escreva do seu jeito. A IA entende o sentido, mesmo com outras palavras ou por áudio.</small>
+          </label>
+          <div className="rule-actions" role="radiogroup" aria-label="O que fazer">
+            <label className={d.action === "chamar" ? "on" : ""}>
+              <input type="radio" name="ruleAction" checked={d.action === "chamar"} onChange={() => setD({ ...d, action: "chamar" })} />
+              <IconBell size={18} />
+              <span>
+                <b>Chamar a equipe</b>
+                <small>Avisa no Nive ERP e no celular</small>
+              </span>
+            </label>
+            <label className={d.action === "atender" ? "on" : ""}>
+              <input type="radio" name="ruleAction" checked={d.action === "atender"} onChange={() => setD({ ...d, action: "atender" })} />
+              <IconSpark size={18} />
+              <span>
+                <b>A IA atende</b>
+                <small>Do jeito que você escrever</small>
+              </span>
+            </label>
+          </div>
+          <label className="field">
+            <span>{d.action === "chamar" ? "O que dizer ao cliente (opcional)" : "Como a IA deve atender"}</span>
+            <textarea
+              className="textarea"
+              rows={2}
+              maxLength={MAX_RULE_INSTRUCTION}
+              value={d.instruction}
+              placeholder={d.action === "chamar" ? "ex.: diga que um vendedor já vai montar o orçamento" : "ex.: pergunte a data e quantas pessoas antes de sugerir produtos"}
+              onChange={(e) => setD({ ...d, instruction: e.target.value })}
+            />
+          </label>
+          <div className="btn-row">
+            <button
+              className="btn primary"
+              disabled={busy || !ready || (!editing && rules.length >= MAX_RULES)}
+              onClick={async () => {
+                const next = editing ? rules.map((r) => (r.id === d.id ? d : r)) : [...rules, d];
+                if (await save(next)) setD(newRule());
+              }}
+            >
+              {busy ? "Salvando…" : editing ? "Salvar regra" : "Adicionar regra"}
+            </button>
+            {editing && (
+              <button className="btn" disabled={busy} onClick={() => setD(newRule())}>
+                Cancelar
+              </button>
+            )}
+          </div>
+          {!editing && rules.length >= MAX_RULES && <small>Limite de {MAX_RULES} regras. Remova uma para adicionar outra.</small>}
+          {error && (
+            <span className="feedback fail" role="alert">
+              {error}
+            </span>
+          )}
+        </div>
+      </div>
+      {rules.length > 0 && (
+        <div className="card">
+          <h2 className="card-title">Suas regras ({rules.length})</h2>
+          <ul className="rule-list">
+            {rules.map((r) => (
+              <li key={r.id} className={r.active ? "" : "off"}>
+                {r.action === "chamar" ? <IconBell size={18} /> : <IconSpark size={18} />}
+                <div className="rule-text">
+                  <b>Quando o cliente {r.when}</b>
+                  <small>
+                    {r.action === "chamar" ? "Chama a equipe" : "A IA atende"}
+                    {r.instruction && ` · ${r.instruction}`}
+                  </small>
+                </div>
+                <label className="switch" title={r.active ? "Regra ligada" : "Regra desligada"}>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={`Regra ligada: ${r.when}`}
+                    checked={r.active}
+                    disabled={busy}
+                    onChange={(e) => void save(rules.map((x) => (x.id === r.id ? { ...x, active: e.target.checked } : x)))}
+                  />
+                  <span className="switch-track" />
+                </label>
+                <button className="icon-btn sm" title="Editar" aria-label={`Editar: ${r.when}`} disabled={busy} onClick={() => setD(r)}>
+                  <IconPencil size={14} />
+                </button>
+                <button
+                  className="icon-btn sm"
+                  title="Remover"
+                  aria-label={`Remover: ${r.when}`}
+                  disabled={busy}
+                  onClick={async () => {
+                    if ((await save(rules.filter((x) => x.id !== r.id))) && d.id === r.id) setD(newRule());
+                  }}
+                >
+                  <IconTrash size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** "O perfume da abelhinha" → Atheeri: apelidos que os clientes usam para os produtos. */
 function NicknamesSection() {
   const [list, setList] = useState<ProductNickname[]>([]);
@@ -1510,6 +1659,7 @@ export function SettingsPage(props: Props) {
           )}
           {section === "ia" && <AiSection settings={settings} onSettings={onSettings} />}
           {section === "atendimento" && <AttendanceSection settings={settings} onSettings={onSettings} />}
+          {section === "regras" && <RulesSection settings={settings} onSettings={onSettings} />}
           {section === "reserva" && <ReservationSection settings={settings} onSettings={onSettings} />}
           {section === "contas" && <AccountsSection settings={settings} onSettings={onSettings} />}
           {section === "personalidade" && <PersonalitySection settings={settings} onSettings={onSettings} />}

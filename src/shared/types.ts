@@ -197,6 +197,18 @@ export interface ProductNickname {
   criadoEm: number;
 }
 
+/** Regra escrita pelo lojista: "quando o cliente…" → a IA atende de um jeito ou chama a equipe. */
+export interface StoreRule {
+  id: string;
+  /** Situação, em texto livre. Ex.: "pedir orçamento para evento". */
+  when: string;
+  /** "chamar" = avisa a equipe (ERP, celular e aqui); "atender" = a IA responde seguindo a orientação. */
+  action: "chamar" | "atender";
+  /** Como atender ("atender") ou o que dizer ao cliente ("chamar", opcional). */
+  instruction: string;
+  active: boolean;
+}
+
 export interface AppSettings {
   /** apiKeyEnd: últimos 4 caracteres da chave salva (para conferência), ou null. */
   nive: { baseUrl: string; storeSlug: string; hasApiKey: boolean; apiKeyEnd: string | null };
@@ -249,6 +261,7 @@ export interface AppSettings {
     /** Texto livre do lojista: jeito de atender, sobre a loja, o que destacar. */
     context: string;
   };
+  rules: StoreRule[];
   ai: {
     /** Plataforma que responde os clientes. */
     provider: AiProviderId;

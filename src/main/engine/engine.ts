@@ -3,13 +3,16 @@ import { EventEmitter } from "node:events";
 import { prettyName, toWhatsApp } from "../ai/format";
 import { classifyTopic } from "../ai/topic";
 import { checkBeforeSending } from "../ai/triage";
+import { matchRules, rulesInstruction } from "../ai/rules";
+import { activeRules, RULE_REASON } from "../../shared/rules";
+import { openRules, saveOpenRules } from "./open-rules";
 import { messageText } from "../ai/openai";
 import { activeModel, transcribeModelFor } from "../../shared/ai-catalog";
 import { normalizeName } from "../nive/client";
 
 /** Palavras comuns em nomes de produto que não identificam um item. */
 const GENERIC_WORDS = new Set(["perfume", "fem", "feminino", "masculino", "masc", "unissex", "com", "para", "edp", "edt", "parfum", "arabe", "kit", "tam", "cor", "unico"]);
-import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, SystemEventType } from "../../shared/types";
+import type { AppSettings, ChatMessage, Conversation, DailySummary, QuotedMessage, Reservation, ReservationCustomerStatus, StoreRule, SystemEventType } from "../../shared/types";
 import type { Store } from "../store/db";
 import type { NiveApi, NiveProduct } from "../nive/client";
 import type { WhatsAppGateway } from "../evolution/client";
@@ -128,6 +131,8 @@ const STORE_CREDIT_RE = /credi[aá]rio|\bfiado\b|\bcarn[eê]\b|caderneta|marca(r
 export const SAFE_RESERVATION_REPLY = "Ainda não consegui confirmar a reserva por aqui. Vou pedir para a equipe ver isso e te responder, tá?";
 /** A IA disse ao cliente que a equipe ia ver, mas não chamou ninguém. */
 export const PROMISED_TEAM_REASON = "a IA disse ao cliente que a equipe vai ver";
+/** A conferência das regras falhou e há regra que chama a equipe. */
+const RULES_UNCHECKED_REASON = "não foi possível conferir as regras da loja";
 /** Pendência de triagem sem ninguém da equipe mexer por mais que isso: o cliente voltou com outro assunto. */
 const TRIAGE_STALE_MS = 12 * 60 * 60 * 1000;
 
@@ -163,6 +168,8 @@ const RETURN_REVIEW_MS = 24 * 60 * 60 * 1000;
 interface Run {
   abandoned: boolean;
   taken: boolean;
+  /** Mensagens que chegaram no meio e não terão outra resposta: ainda precisam passar pelas regras da loja. */
+  late?: ChatMessage[];
 }
 
 function stopped(run: Run): boolean {
@@ -720,6 +727,11 @@ export class Engine extends EventEmitter<EngineEvents> {
       return this.handoff(conv.id, "mensagem recebida com o atendimento parado", false);
     }
 
+    // regras da loja: conferidas antes de tudo, para a equipe ser chamada até com a loja fechada
+    const rules = await this.checkRules(conv.id, fresh, run);
+    if (!rules || stopped(run)) return;
+    conv = store.getConversation(conv.id)!;
+
     if (!forced && !isWithinBusinessHours(s, this.now())) {
       store.markProcessed(ids);
       const last = store.getOutOfHoursNoticeAt(conv.id);
@@ -757,9 +769,14 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.markAsRead(conv.id);
     this.startTyping(conv.id);
     try {
-      await this.replyWithAi(conv, fresh, ids, run, forced);
+      await this.replyWithAi(conv, fresh.map((m) => store.getMessage(m.id) ?? m), ids, run, forced, rules);
     } finally {
       if (!run.abandoned) this.stopTyping(conv.id);
+    }
+    if (run.late?.length && !stopped(run)) {
+      const late = await this.checkRules(conv.id, run.late, run);
+      // não vai haver nova tentativa para essas mensagens: na dúvida, a equipe é avisada
+      if (!late && !stopped(run) && activeRules(s.rules).some((r) => r.action === "chamar")) this.handoff(conv.id, RULES_UNCHECKED_REASON);
     }
   }
 
@@ -770,7 +787,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.log("warn", `falha passageira da IA ${what} (${e.kind}): ${e.message}; nova tentativa em ${wait / 1000} s`);
   }
 
-  private async replyWithAi(conversation: Conversation, fresh: ChatMessage[], ids: string[], run: Run, forced: boolean): Promise<void> {
+  private async replyWithAi(conversation: Conversation, fresh: ChatMessage[], ids: string[], run: Run, forced: boolean, rules: StoreRule[]): Promise<void> {
     const store = this.deps.store;
     const s = this.s;
     let conv = conversation;
@@ -833,7 +850,7 @@ export class Engine extends EventEmitter<EngineEvents> {
 
     let result: { reply: string | null; state: ToolRunState };
     // pedido do lojista ("Responder com a IA") sempre tem resposta; fora isso, a IA pode concluir que não precisa
-    const ai = { run, canSkip: !forced };
+    const ai = { run, canSkip: !forced, rules };
     try {
       result = await this.runAi(conv.id, false, undefined, triage, ai);
       // Resposta com valor que não veio do sistema, ou sem resposta: tenta de novo uma vez, com o motivo,
@@ -858,7 +875,7 @@ export class Engine extends EventEmitter<EngineEvents> {
           "Sua resposta anterior disse que o produto está separado ou reservado, mas NÃO existe reserva para este cliente. Refaça a resposta sem afirmar isso. " +
           "Se ele pediu para separar, diga que a equipe vai confirmar com ele.";
         // se a IA cair aqui, não recomeça o atendimento (repetiria as ações): manda o texto seguro
-        const again = await this.runAi(conv.id, true, why, triage, { run }).catch(() => null);
+        const again = await this.runAi(conv.id, true, why, triage, { run, rules }).catch(() => null);
         for (const v of again?.state.money ?? []) result.state.money.add(v);
         const fixed = again?.reply && !this.falseReservation(conv.id, again.reply) ? again.reply : null;
         // a orientação acima manda dizer que a equipe confirma: então ela precisa mesmo ser chamada
@@ -905,14 +922,17 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
     this.regenerations.delete(conv.id);
     store.markProcessed([...ids, ...arrivedMeanwhile.map((m) => m.id)]);
+    run.late = arrivedMeanwhile;
     const { reply, state } = result;
+    // a regra acabou de chamar a equipe: a IA não encerra essa pendência na mesma resposta
+    const ruleCalled = rules.some((r) => r.action === "chamar");
 
     for (const a of state.actions) store.addAiAction(conv.id, { at: this.now(), label: a.label, kind: a.kind });
     if (state.actions.length) this.emit("conversation", store.getConversation(conv.id)!);
 
     if (state.noReply) {
       store.addAiAction(conv.id, { at: this.now(), label: `${NO_REPLY_LABEL}: ${state.noReply}`, kind: "info" });
-      if (state.triageResolved && triage) this.resolveTriage(conv.id, state.triageResolved);
+      if (state.triageResolved && triage && !ruleCalled) this.resolveTriage(conv.id, state.triageResolved);
       this.emit("conversation", store.getConversation(conv.id)!);
       return;
     }
@@ -949,7 +969,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
     const promised = Boolean(reply && promisesTeam(reply));
     // se a resposta ainda conta com a equipe, a pendência continua aberta
-    if (state.triageResolved && triage && !state.handoffReason && !promised) this.resolveTriage(conv.id, state.triageResolved);
+    if (state.triageResolved && triage && !ruleCalled && !state.handoffReason && !promised) this.resolveTriage(conv.id, state.triageResolved);
     if (state.handoffReason) return this.handoff(conv.id, state.handoffReason, false);
     // prometeu a equipe sem chamar: chama agora, senão o cliente espera e ninguém fica sabendo
     if (promised && store.getConversation(conv.id)?.state !== "precisa_humano") return this.handoff(conv.id, PROMISED_TEAM_REASON, false);
@@ -1441,6 +1461,86 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
   }
 
+  /** Última conferência de cada conversa: uma nova tentativa com as mesmas mensagens não paga de novo. */
+  private checkedRules = new Map<string, { key: string; matched: StoreRule[] }>();
+
+  /**
+   * Confere as regras da loja nas mensagens novas e já chama a equipe quando a regra manda.
+   * Devolve as regras que valem para a resposta, ou null quando o atendimento precisa esperar (IA fora do ar).
+   */
+  private async checkRules(conversationId: string, fresh: ChatMessage[], run: Run): Promise<StoreRule[] | null> {
+    const store = this.deps.store;
+    const s = this.s;
+    const rules = activeRules(s.rules);
+    if (!rules.length) return [];
+    const key = JSON.stringify([fresh.map((m) => m.id), rules]);
+    const cached = this.checkedRules.get(conversationId);
+    let matched = cached?.key === key ? cached.matched : null;
+    if (!matched) {
+      this.setActivity(conversationId, "Conferindo as regras da loja…");
+      try {
+        // o áudio também é conferido; o que não der para transcrever segue o caminho normal, que chama a equipe
+        for (const m of fresh) {
+          if (m.kind !== "audio" || m.transcript || !s.audio.transcribe || (m.durationSec ?? 0) > s.audio.maxSeconds) continue;
+          await this.transcribeMessage(m);
+          if (stopped(run)) return null;
+        }
+        const current = fresh.map((m) => {
+          const now = store.getMessage(m.id) ?? m;
+          return guardText(now.transcript ?? now.text ?? "").safeText.trim().slice(0, 1500) || `[${now.kind}]`;
+        });
+        matched = await this.askRules(conversationId, rules, current, run);
+      } catch (e) {
+        if (stopped(run)) return null;
+        if (isTransient(e)) {
+          this.retryLater(conversationId, e, "ao conferir as regras da loja");
+          return null;
+        }
+        if (e instanceof AiError && (e.kind === "no_credit" || e.kind === "invalid_key")) {
+          this.emit("aiError", e);
+          return null; // as mensagens ficam aguardando, como na resposta
+        }
+        this.log("warn", "não foi possível conferir as regras da loja", e);
+        // sem conferência não dá para garantir a regra que chama a equipe: na dúvida, ela é avisada
+        if (rules.some((r) => r.action === "chamar")) this.handoff(conversationId, RULES_UNCHECKED_REASON);
+        return [];
+      } finally {
+        this.setActivity(conversationId, null);
+      }
+      if (stopped(run)) return null;
+      this.checkedRules.set(conversationId, { key, matched });
+      for (const r of matched) {
+        if (r.action === "atender") store.addAiAction(conversationId, { at: this.now(), label: `Seguiu a regra da loja: ${r.when.slice(0, 80)}`, kind: "info" });
+      }
+    }
+    // o cliente continua no mesmo assunto com a pendência aberta: a equipe já foi avisada dessa regra
+    const open = new Set(openRules(store, store.getConversation(conversationId)!).ids);
+    const call = matched.filter((r) => r.action === "chamar" && !open.has(r.id));
+    if (call.length) {
+      this.handoff(conversationId, `${RULE_REASON} ${call.map((r) => r.when.slice(0, 80)).join(" + ")}`.slice(0, 200), false, call.map((r) => r.id));
+    }
+    return matched;
+  }
+
+  /** Pergunta à IA quais regras valem; resposta confusa tem uma segunda chance. */
+  private async askRules(conversationId: string, rules: StoreRule[], current: string[], run: Run): Promise<StoreRule[]> {
+    const model = activeModel(this.s);
+    const ask = async (): Promise<StoreRule[]> => {
+      const v = await matchRules(this.deps.ai, model, { rules, history: this.buildHistory(conversationId), current });
+      const cost = estimateChatCost(model, v.inputTokens, v.outputTokens);
+      this.deps.store.addUsage(this.now(), { inputTokens: v.inputTokens, outputTokens: v.outputTokens, costUsd: cost });
+      const c = this.deps.store.getConversation(conversationId)!;
+      this.deps.store.updateConversation(conversationId, { costUsd: c.costUsd + cost });
+      return v.matched;
+    };
+    try {
+      return await ask();
+    } catch (e) {
+      if (stopped(run) || !(e instanceof AiError) || e.kind !== "other") throw e;
+      return ask();
+    }
+  }
+
   /** Mostra "digitando…" para o cliente e renova a cada 8 s (o WhatsApp apaga sozinho depois de uns 25 s). */
   private typing = new Map<string, unknown>();
 
@@ -1558,7 +1658,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     readOnly: boolean,
     extraInstruction?: string,
     triage: string | null = null,
-    opts: { run?: Run; canSkip?: boolean } = {},
+    opts: { run?: Run; canSkip?: boolean; rules?: StoreRule[] } = {},
   ): Promise<{ reply: string | null; state: ToolRunState }> {
     const canSkip = Boolean(opts.canSkip) && !readOnly;
     const store = this.deps.store;
@@ -1582,8 +1682,12 @@ export class Engine extends EventEmitter<EngineEvents> {
     });
     const messages: AiMessage[] = [{ role: "system", content: system }, ...this.buildHistory(conversationId)];
     if (triage) messages.push({ role: "system", content: triageInstruction(triage) });
+    // depois da orientação da pendência: a regra da loja vale mais que "responda o que conseguir"
+    if (opts.rules?.length) messages.push({ role: "system", content: rulesInstruction(opts.rules) });
     if (extraInstruction) messages.push({ role: "system", content: extraInstruction });
-    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip);
+    // assunto que a loja quer atender pessoalmente: a IA não reserva nada nessa resposta
+    const teamOnly = Boolean(opts.rules?.some((r) => r.action === "chamar"));
+    const tools = toolsFor(s, readOnly, Boolean(triage), Boolean(this.storeLocation()), canSkip).filter((t) => !teamOnly || t.name !== "reservar_produto");
     const state = newRunState();
     let inTok = 0;
     let outTok = 0;
@@ -1607,6 +1711,14 @@ export class Engine extends EventEmitter<EngineEvents> {
         if (opts.run && stopped(opts.run)) break;
         let output: unknown;
         try {
+          if (teamOnly && call.function.name === "reservar_produto") {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify({ resultado: "SO_A_EQUIPE", instrucao: "Nada foi reservado. A equipe já foi chamada e cuida disso; não diga que está separado." }),
+            });
+            continue;
+          }
           output = await runTool(call.function.name, call.function.arguments, {
             conversationId,
             phone: conv.phone,
@@ -1800,6 +1912,7 @@ export class Engine extends EventEmitter<EngineEvents> {
     this.cancelSchedule(conversationId);
     this.typingUntil.delete(conversationId);
     this.stopTyping(conversationId);
+    this.checkedRules.delete(conversationId);
     this.deps.store.deleteConversation(conversationId);
     this.emit("conversationDeleted", conversationId);
   }
@@ -1974,7 +2087,7 @@ export class Engine extends EventEmitter<EngineEvents> {
    * Encaminha para a equipe (triagem). A IA não para: continua respondendo o que conseguir e analisa cada nova
    * mensagem do cliente. Só para quando alguém da loja assume.
    */
-  handoff(conversationId: string, reason: string, notifyCustomer = false): void {
+  handoff(conversationId: string, reason: string, notifyCustomer = false, ruleIds: string[] = []): void {
     const store = this.deps.store;
     const conv = store.getConversation(conversationId);
     if (!conv) return;
@@ -1987,10 +2100,16 @@ export class Engine extends EventEmitter<EngineEvents> {
     }
     // assunto novo não apaga da pendência um que só a equipe resolve ("pedido de desconto")
     const open = conv.state === "precisa_humano" ? conv.handoffReason : null;
-    if (open && isTeamOnly(open) && !isTeamOnly(reason)) reason = open.includes(reason) ? open : `${open}; ${reason}`.slice(0, 240);
-    const same = conv.state === "precisa_humano" && conv.handoffReason === reason;
+    const isRule = reason.startsWith(RULE_REASON);
+    if (open && ((isTeamOnly(open) && !isTeamOnly(reason)) || isRule || open.includes(RULE_REASON))) {
+      // a regra que acabou de valer vem primeiro: é o que aparece no aviso do celular
+      reason = (open.includes(reason) ? open : isRule ? `${reason}; ${open}` : `${open}; ${reason}`).slice(0, 240);
+    }
+    const same = conv.state === "precisa_humano" && conv.handoffReason === reason && !ruleIds.length;
     const updated = store.updateConversation(conversationId, { state: "precisa_humano", handoffReason: reason, aiPausedUntil: null });
     if (conv.state !== "precisa_humano") store.setKv(`handoffAt:${conversationId}`, this.now());
+    // antes de avisar a tela: é o que faz o aviso da regra sair como um aviso novo
+    if (ruleIds.length) saveOpenRules(store, conversationId, [...openRules(store, updated).ids, ...ruleIds], this.now());
     store.addAiAction(conversationId, { at: this.now(), label: `Passou para humano: ${reason}`, kind: "handoff" });
     if (same) {
       // o cliente voltou a falar do mesmo assunto: não repete aviso nem notificação

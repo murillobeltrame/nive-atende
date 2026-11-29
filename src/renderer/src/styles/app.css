@@ -3157,3 +3157,78 @@ td .sub {
 .alarm-all {
   margin: 4px 18px 14px;
 }
+
+/* Ajustes > Regras */
+.rule-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--sp-2);
+}
+.rule-actions label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rule-actions label.on {
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 1px var(--brand);
+  color: var(--brand-dark);
+}
+.rule-actions label:focus-within {
+  box-shadow: var(--focus);
+}
+.rule-actions input {
+  position: absolute;
+  opacity: 0;
+}
+.rule-actions svg,
+.rule-list svg {
+  flex-shrink: 0;
+}
+.rule-actions b,
+.rule-actions small,
+.rule-text b,
+.rule-text small {
+  display: block;
+}
+.rule-actions small,
+.rule-text small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.rule-list {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+}
+.rule-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+}
+.rule-list li + li {
+  border-top: 1px solid var(--line);
+}
+.rule-list li > svg {
+  color: var(--brand);
+}
+.rule-list li.off > svg,
+.rule-list li.off .rule-text {
+  opacity: 0.55;
+}
+.rule-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rule-text b {
+  font-size: 13.5px;
+  font-weight: 600;
+}

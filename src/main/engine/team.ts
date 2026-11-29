@@ -70,7 +70,7 @@ export function plain(text: string): string {
 }
 
 const TEAM_ONLY_RE =
-  /descont|negoci|igualar|cobrir|(melhor|menor) preco|baix\w* o (preco|valor)|outra loja|concorren|\btroca|trocar|devolu|devolver|reembols|estorn|dinheiro de volta|reclama|defeito|estrag|crediari|fiado|\bcarne de pagamento|caderneta|humano|atendente|gerente|\bdono|robo|falar com|outra pessoa|terceiro|falha ao|cancelar (venda|reserva)|bloquead|ofens|xing|pix errado|pagamento pendente/;
+  /regra da loja|descont|negoci|igualar|cobrir|(melhor|menor) preco|baix\w* o (preco|valor)|outra loja|concorren|\btroca|trocar|devolu|devolver|reembols|estorn|dinheiro de volta|reclama|defeito|estrag|crediari|fiado|\bcarne de pagamento|caderneta|humano|atendente|gerente|\bdono|robo|falar com|outra pessoa|terceiro|falha ao|cancelar (venda|reserva)|bloquead|ofens|xing|pix errado|pagamento pendente/;
 
 /** Assunto que só a equipe decide: a IA não pode recusar a transferência nem dar como resolvido. */
 export function isTeamOnly(reason: string): boolean {

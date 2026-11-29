@@ -9,6 +9,7 @@ import type { SendResult, WhatsAppGateway } from "../src/main/evolution/client";
 import type { InboundMessage } from "../src/main/evolution/parse";
 import { Engine } from "../src/main/engine/engine";
 import { TRIAGE_TITLE } from "../src/main/ai/triage";
+import { RULES_TITLE } from "../src/main/ai/rules";
 
 export const CUSTOMERS: NiveCustomer[] = [
   { id: "c-ana", name: "Ana Souza", nickname: null, taxId: "52998224725", phone: "48999992210", birthDate: "1990-03-10" },
@@ -163,6 +164,10 @@ export class FakeAi implements AiProvider {
   triageSeen: AiMessage[][] = [];
   /** Algo que acontece enquanto a triagem está em andamento. */
   onTriage: (() => unknown) | null = null;
+  /** Conferência das regras da loja: números das regras que valem (não gasta passos do roteiro). */
+  rules: number[] | string | Error = [];
+  rulesSeen: AiMessage[][] = [];
+  onRules: (() => unknown) | null = null;
   script(...steps: Step[]): this {
     this.steps.push(...steps);
     return this;
@@ -173,6 +178,12 @@ export class FakeAi implements AiProvider {
       await this.onTriage?.();
       if (this.triage instanceof Error) throw this.triage;
       return { content: typeof this.triage === "string" ? this.triage : JSON.stringify(this.triage), toolCalls: [], inputTokens: 10, outputTokens: 5 };
+    }
+    if (String(messages[0]?.content).startsWith(RULES_TITLE)) {
+      this.rulesSeen.push(structuredClone(messages));
+      await this.onRules?.();
+      if (this.rules instanceof Error) throw this.rules;
+      return { content: typeof this.rules === "string" ? this.rules : JSON.stringify({ regras: this.rules }), toolCalls: [], inputTokens: 10, outputTokens: 5 };
     }
     this.attempts++;
     if (this.error) throw this.error;

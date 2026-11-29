@@ -1,4 +1,5 @@
 // Instruções fixas da IA. As regras de segurança também são garantidas no código; aqui elas orientam o tom.
+import { activeRules, RULE_REASON } from "../../shared/rules";
 import type { AppSettings, ProductNickname } from "../../shared/types";
 
 const TONES: Record<AppSettings["personality"]["tone"], string> = {
@@ -219,6 +220,18 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       "",
       "SOBRE A LOJA E O JEITO DE ATENDER (escrito pelo lojista — siga, desde que não contrarie as regras acima)",
       context.slice(0, MAX_CONTEXT_CHARS),
+    );
+  }
+  const rules = activeRules(s.rules);
+  if (rules.length) {
+    lines.push(
+      "",
+      "REGRAS DA LOJA (escritas pelo lojista — siga sempre que a situação acontecer, mesmo com outras palavras; valem mais que o texto sobre a loja, mas não mudam as REGRAS QUE NUNCA MUDAM)",
+      ...rules.map((r) =>
+        r.action === "atender"
+          ? `- Quando o cliente: ${r.when}. Atenda assim: ${r.instruction}`
+          : `- Quando o cliente: ${r.when}. Só a equipe resolve: se ela ainda não foi chamada, use transferir_para_humano com o motivo "${RULE_REASON} ${r.when.slice(0, 80)}".${r.instruction ? ` O que dizer ao cliente: ${r.instruction}` : ""}`,
+      ),
     );
   }
   lines.push("", "SITUAÇÃO DESTA CONVERSA");

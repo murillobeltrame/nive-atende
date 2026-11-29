@@ -3,6 +3,7 @@
 import type { AppSettings, DeepPartial, SecretKey } from "../shared/types";
 import type { Store } from "./store/db";
 import { isProviderId } from "../shared/ai-catalog";
+import { normalizeRules } from "../shared/rules";
 
 export interface SecretBox {
   isAvailable(): boolean;
@@ -35,6 +36,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accounts: { enabled: true, secondFactor: "birthdate", showCharges: true },
   location: { name: "", address: "", latitude: null, longitude: null },
   personality: { storeName: "", tone: "proximo", emojis: true, signature: "", presentAsAssistant: false, context: "" },
+  rules: [],
   ai: { provider: "openai", monthlyAlertUsd: 10, historyMessages: 40, learnFromStore: true },
   audio: { transcribe: true, maxSeconds: 120 },
   app: { launchAtLogin: true, notify: "humano", sound: true, ownerAlertNumber: "", operatorName: "", dailySummary: true, dailySummaryHour: 19 },
@@ -121,6 +123,7 @@ export class SettingsService {
       Math.min(180, Number(next.attendance.replyDelayMaxSec) || 0),
     );
     next.attendance.ignoredNumbers = next.attendance.ignoredNumbers.map((n) => String(n).trim()).filter(Boolean);
+    next.rules = normalizeRules(next.rules);
     next.reservation.maxQtyPerOrder = Math.max(1, Math.floor(Number(next.reservation.maxQtyPerOrder) || 1));
     next.reservation.validityHours = Math.max(1, Number(next.reservation.validityHours) || 24);
     next.nive.baseUrl = next.nive.baseUrl.trim().replace(/\/+$/, "");

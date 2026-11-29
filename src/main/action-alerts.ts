@@ -12,6 +12,7 @@ import type { NiveApi } from "./nive/client";
 import type { Store } from "./store/db";
 import type { ActionAlarm } from "../shared/types";
 import { prettyName } from "../shared/format";
+import { openRules } from "./engine/open-rules";
 
 export const ACTION_ALERT_SOURCE = "nive_atende";
 /** Tempo que o ERP tem para mostrar o aviso antes de o Nive Atende tocar por conta própria. */
@@ -45,11 +46,14 @@ export class ActionAlertSync {
     const out: Wanted[] = [];
     for (const c of store.listConversations("precisa")) {
       const name = c.customerName ?? c.savedName ?? c.pushName ?? c.displayName;
+      // o ERP só manda push quando o aviso abre: regra que vale numa pendência já aberta vira um aviso novo,
+      // no lugar do anterior
+      const rule = openRules(store, c).at;
       out.push({
-        ref: `conv:${c.id}`,
+        ref: rule === null ? `conv:${c.id}` : `conv:${c.id}:regra:${rule}`,
         kind: "handoff",
         conversationId: c.id,
-        title: "Cliente aguardando alguém da loja",
+        title: rule === null ? "Cliente aguardando alguém da loja" : "Regra da loja: cliente precisa de você",
         message: `${name}${c.handoffReason ? ` · ${c.handoffReason}` : ""}`.slice(0, 600),
         // abre a conversa na tela "Conversas do WhatsApp" do ERP (buscada aqui, no computador da loja)
         linkUrl: `/nive-atende?c=${encodeURIComponent(c.id)}`,
