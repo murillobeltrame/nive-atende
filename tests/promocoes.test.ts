@@ -130,3 +130,38 @@ describe("promoções", () => {
     expect(isAnswerableHandoff("cliente pediu para falar com uma pessoa")).toBe(false);
   });
 });
+
+describe("validade das promoções", () => {
+  it("tira da regra da campanha a validade escrita à mão e usa só o fim cadastrado", async () => {
+    const { promoRule, promoEndBR } = await import("../src/main/ai/tools");
+    expect(promoRule({ kind: "campaign", description: "Preços promocionais válidos até 12/12/2026 às 02:00." })).toBe("Preço promocional");
+    expect(promoRule({ kind: "campaign", description: "ALFAJOR PRETO por R$ 7,50, a partir de agora, sem data de encerramento." })).toBe("Preço promocional");
+    expect(promoRule({ kind: "campaign", description: "Leve o combo para o churrasco. Válido só hoje!" })).toBe("Leve o combo para o churrasco.");
+    expect(promoRule({ kind: "gift", description: "Compras a partir de R$ 100,00 ganham de brinde: Copo" })).toBe("Compras a partir de R$ 100,00 ganham de brinde: Copo");
+    expect(promoRule({ kind: "quantity", description: "Leve 3, pague 2" })).toBe("Leve 3, pague 2");
+    // fim do dia: só a data; antes disso, com a hora (horário de Brasília)
+    expect(promoEndBR("2026-12-13T02:59:59.000Z")).toBe("12/12/2026");
+    expect(promoEndBR("2026-12-12T05:00:00.000Z")).toBe("12/12/2026 às 02:00");
+  });
+
+  it("a IA recebe a validade só em valida_ate", async () => {
+    const t = setup();
+    t.nive.promotions = [
+      {
+        id: "c9",
+        kind: "campaign",
+        name: "Promoção de hoje",
+        description: "Preços promocionais válidos até 12/12/2026 às 02:00.",
+        endsAt: "2026-12-13T02:59:59.000Z",
+        productCount: 1,
+        products: [{ id: "p-ignite", description: "VODKA IGNITE 750ML", priceCash: 130, promoPrice: 97.9 }],
+      },
+    ];
+    t.ai.script(toolCall("ver_promocoes", { termo: "vodka" }), reply("Vodka Ignite de R$ 130,00 por R$ 97,90 até 12/12."));
+    await t.engine.handleInbound(inbound(PHONE, "tem promo de vodka?"));
+    await t.clock.advance(2000);
+    const out = JSON.stringify(lastToolOutput(t, "ver_promocoes"));
+    expect(out).not.toContain("02:00");
+    expect(out).toContain('"valida_ate":"12/12/2026"');
+  });
+});

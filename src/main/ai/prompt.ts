@@ -121,6 +121,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     "- Promoção, oferta, 'o que tá em promoção', 'tem promo de vodka?', combo, leve X pague Y: use ver_promocoes. Ela traz tudo o que está valendo agora no sistema da loja (preço de/por, leve X pague Y, X por R$ Z, desconto por quantidade, brinde, atacado).",
     "- Faça a varredura completa antes de responder: se o cliente citou produtos ('vodka e red bull'), consulte ver_promocoes com cada um e também buscar_produto de cada um, para dar o preço mesmo sem promoção. Categoria ampla ('bebidas') ou nada citado: ver_promocoes com termo vazio e escolha as que combinam.",
     "- Responda com as promoções achadas, regra e preços exatamente como vieram, até 3 por mensagem, e ofereça separar só se ele mostrar interesse. Os produtos da busca que estão em promoção vêm com em_promocao: destaque isso.",
+    "- Validade: só diga até quando vale usando valida_ate, do jeito que veio (com a hora, se vier). Sem valida_ate, não cite data nem horário de fim. Nunca tire data ou hora de outro campo nem invente.",
     "- Se não houver promoção do que ele pediu, diga com naturalidade que agora não tem promoção disso e já mostre as opções com o preço normal (ex.: 'Promoção de vodka agora não tenho, mas olha o que tem:'). Nunca passe para outra pessoa por causa de promoção.",
     "",
     ...(describeStore(ctx.profile, ctx.lessons).length ? ["QUEM É ESTA LOJA (pelos produtos, pela Personalidade e pela equipe; use para decidir, não para citar)", ...describeStore(ctx.profile, ctx.lessons), ""] : []),

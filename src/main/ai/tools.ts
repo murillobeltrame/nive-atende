@@ -441,10 +441,10 @@ function promoView(p: NivePromotion, state: ToolRunState, onlyIds?: Set<string>)
     }
   }
   for (const m of p.description.matchAll(/R\$\s*([\d.]+,\d{2})/g)) addMoney(state, Number(m[1]!.replace(/\./g, "").replace(",", ".")));
-  const fim = p.endsAt ? dateBR(p.endsAt, true) : null;
+  const fim = p.endsAt ? promoEndBR(p.endsAt) : null;
   return {
     promocao: p.name,
-    regra: p.description,
+    regra: promoRule(p),
     ...(fim ? { valida_ate: fim } : {}),
     produtos: products.slice(0, 12).map((x) => ({
       produto_id: x.id,
@@ -498,6 +498,42 @@ export function dateBR(iso: string | null, endOfPeriod = false): string | null {
   let p = parts(t);
   if (p.hour === "00" && p.minute === "00" && p.second === "00") p = parts(t - 1000);
   return `${p.day}/${p.month}/${p.year}`;
+}
+
+/**
+ * Fim da promoção para o cliente: só a data quando vale até o fim do dia; com a hora quando acaba antes
+ * (ex.: "13/12/2026 às 02:00"). É a única fonte de validade que vai para a IA.
+ */
+export function promoEndBR(iso: string): string | null {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return dateBR(iso, true);
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date(t))
+      .map((x) => [x.type, x.value]),
+  ) as Record<string, string>;
+  const endOfDay = (p.hour === "23" && p.minute === "59") || (p.hour === "00" && p.minute === "00");
+  return endOfDay ? dateBR(iso, true) : `${p.day}/${p.month}/${p.year} às ${p.hour}:${p.minute}`;
+}
+
+/** Trecho que fala de validade (data, hora, "válido até", "só hoje"…): quem diz isso é o fim cadastrado. */
+const VALIDITY_TEXT = /v[aá]lid|\bat[eé]\s+(as|às|o|a|dia|hoje|amanh|\d)|\d{1,2}\s*[:h]\s*\d{2}|\d{1,2}\/\d{1,2}|\bhoje\b|amanh|encerr|termin|sem data|a partir d|somente em|s[oó] (hoje|at[eé]|em|neste|nesta)|por tempo/i;
+
+/**
+ * Regra da promoção sem as datas escritas à mão pelo lojista. Na campanha, a descrição é texto livre e
+ * costuma repetir uma validade que depois muda no cadastro; a IA repetia essa data em vez do fim real.
+ */
+export function promoRule(p: Pick<NivePromotion, "kind" | "description">): string {
+  const text = (p.description ?? "").trim();
+  // as outras regras são montadas pelo ERP ("Leve 3, pague 2", "Compras a partir de R$ 100,00…")
+  if (p.kind !== "campaign") return text;
+  const kept = text
+    .split(/(?<=[.!?;])\s+|\s+[—–-]\s+/)
+    .map((x) => x.trim())
+    .filter((x) => x && !VALIDITY_TEXT.test(x))
+    .join(" ")
+    .trim();
+  return kept || "Preço promocional";
 }
 
 /** Nome de pessoa informado na conversa: só letras, espaços e sinais comuns de nome. */
