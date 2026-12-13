@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## v0.13.1 — 12/12/2026
+
+- Promoções: a validade vem só do fim cadastrado, com a hora quando acaba antes do fim do dia; a IA não repete datas escritas na descrição da campanha
+
 ## v0.13.0 — 2026-11-29
 
 - **Vendedor amigo:** a IA é orientada a ajudar o cliente a escolher bem, mesmo que ele compre menos ou não compre agora. Isso inclui explicar por que recomenda um produto, citar um ponto fraco importante e avisar se a opção mais barata já resolve ou se nenhuma serve. Ela também é orientada a aceitar bem um "vou pensar", sem inventar pressa ou experiências nem empurrar outros produtos. São princípios, não frases prontas.
