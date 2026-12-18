@@ -850,7 +850,12 @@ const handlers: { [K in RpcMethod]: (...args: Parameters<NiveAtendeApi[K]>) => R
 // ------------------------------------------------------------------ conversas no Nive ERP
 const erpBridge = new ErpBridge({
   stickers: new StickerBox(store),
-  next: (version) => nive.bridgeNext(version),
+  next: (version) =>
+    nive.bridgeNext(version, {
+      platform: process.platform,
+      whatsapp: monitor.snapshot().checks.whatsapp.state,
+      autoEnabled: settings.get().attendance.autoEnabled,
+    }),
   respond: (id, body) => nive.bridgeRespond(id, body),
   version: app.getVersion(),
   enabled: () => Boolean(settings.getSecret("niveApiKey") && settings.get().nive.storeSlug),

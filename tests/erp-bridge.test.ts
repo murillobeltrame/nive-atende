@@ -1,6 +1,7 @@
 // Conversas vistas e respondidas pelo Nive ERP: o ERP pede, o Nive Atende atende com o banco local.
 import { describe, expect, it, vi } from "vitest";
 import { ErpBridge, handleBridgeRequest, MAX_MEDIA_CHARS, MAX_MESSAGES, PART_BYTES, UploadBox, type ErpBridgeDeps } from "../src/main/erp-bridge";
+import { NiveClient } from "../src/main/nive/client";
 import type { ChatMessage, Conversation } from "../src/shared/types";
 
 function deps(over: Partial<ErpBridgeDeps> = {}): ErpBridgeDeps & { responses: unknown[] } {
@@ -154,5 +155,30 @@ describe("ponte com o Nive ERP", () => {
     const wait = await bridge.tick();
     bridge.stop();
     expect(wait).toBe(600_000);
+  });
+});
+
+describe("consulta ao ERP informa como o programa está (admin da Nive)", () => {
+  const client = (urls: string[]) =>
+    new NiveClient(
+      () => ({ baseUrl: "https://erp.exemplo/api", storeSlug: "loja", apiKey: "chave-teste" }),
+      (async (u: string) => {
+        urls.push(String(u));
+        return new Response(JSON.stringify({ requests: [], pollMs: 8000 }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch,
+    );
+
+  it("manda versão, sistema, WhatsApp e atendimento automático, sem nada das conversas", async () => {
+    const urls: string[] = [];
+    await client(urls).bridgeNext("0.14.0", { platform: "win32", whatsapp: "ok", autoEnabled: true });
+    const url = new URL(urls[0]!);
+    expect(url.pathname).toBe("/api/integrations/nive-atende/next");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ version: "0.14.0", platform: "win32", wa: "ok", auto: "1", wait: "1" });
+  });
+
+  it("sem as informações, consulta como antes", async () => {
+    const urls: string[] = [];
+    await client(urls).bridgeNext("0.14.0");
+    expect(new URL(urls[0]!).search).toBe("?version=0.14.0&wait=1");
   });
 });

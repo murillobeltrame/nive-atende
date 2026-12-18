@@ -137,6 +137,14 @@ export interface NiveApi {
   getActionAlerts?(source: string, refs: string[]): Promise<ActionAlertState[] | null>;
 }
 
+/** Como o programa está, mandado ao ERP a cada consulta da ponte. */
+export interface BridgeAgentInfo {
+  platform: string;
+  /** Estado do WhatsApp no painel de status: "ok", "warn", "error" ou "unknown". */
+  whatsapp: string;
+  autoEnabled: boolean;
+}
+
 export interface ActionAlertInput {
   source: string;
   externalRef: string;
@@ -533,12 +541,26 @@ export class NiveClient implements NiveApi {
     return "cancelled";
   }
 
-  /** Pedidos da tela de conversas do ERP; null quando o ERP ainda não tem a ponte. */
-  async bridgeNext(version: string): Promise<{ requests: { id: string; method: string; args: unknown[] }[]; pollMs: number; held: boolean } | null> {
+  /**
+   * Pedidos da tela de conversas do ERP; null quando o ERP ainda não tem a ponte.
+   * A consulta leva também como o programa está (sistema, WhatsApp, atendimento automático): o admin
+   * da Nive vê quais lojas estão com o Nive Atende conectado. Nada das conversas vai junto.
+   */
+  async bridgeNext(
+    version: string,
+    agent?: BridgeAgentInfo,
+  ): Promise<{ requests: { id: string; method: string; args: unknown[] }[]; pollMs: number; held: boolean } | null> {
+    const params = new URLSearchParams({ version });
+    if (agent) {
+      params.set("platform", agent.platform);
+      params.set("wa", agent.whatsapp);
+      params.set("auto", agent.autoEnabled ? "1" : "0");
+    }
+    params.set("wait", "1");
     try {
       const out = await this.request<{ requests?: Json[]; pollMs?: number; held?: boolean }>(
         "GET",
-        `/integrations/nive-atende/next?version=${encodeURIComponent(version)}&wait=1`,
+        `/integrations/nive-atende/next?${params.toString()}`,
         undefined,
         { timeoutMs: 30_000, held: true },
       );
