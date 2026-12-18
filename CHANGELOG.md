@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## v0.14.0 — 18/12/2026
+
+- **Suporte da Nive sabe se o programa está funcionando:** ao conversar com o Nive ERP, o programa informa também se o WhatsApp está conectado, se o atendimento automático está ligado e se o computador é Windows ou Mac. Assim a Nive vê quando o Nive Atende da sua loja para de atender e pode avisar você. Nenhuma conversa, cliente ou mensagem vai junto.
+
 ## v0.13.1 — 12/12/2026
 
 - Promoções: a validade vem só do fim cadastrado, com a hora quando acaba antes do fim do dia; a IA não repete datas escritas na descrição da campanha
