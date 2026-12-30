@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## v0.14.1 — 29/12/2026
+
+- **Atualizações direto da Nive:** o programa passa a buscar as versões novas no servidor da Nive. Nada muda no uso: no Windows ele continua se atualizando sozinho, e no Mac avisa e abre o download.
+
 ## v0.14.0 — 18/12/2026
 
 - **Suporte da Nive sabe se o programa está funcionando:** ao conversar com o Nive ERP, o programa informa também se o WhatsApp está conectado, se o atendimento automático está ligado e se o computador é Windows ou Mac. Assim a Nive vê quando o Nive Atende da sua loja para de atender e pode avisar você. Nenhuma conversa, cliente ou mensagem vai junto.
