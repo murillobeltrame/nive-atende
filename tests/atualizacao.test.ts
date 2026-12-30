@@ -1,4 +1,4 @@
-// 0.3.8: o app busca versão nova nas Releases do GitHub e oferece para atualizar.
+// 0.3.8: o app busca versão nova nos downloads da Nive e oferece para atualizar.
 import { describe, expect, it } from "vitest";
 import { isNewerVersion, pickInstaller, Updater, type AutoBackend } from "../src/main/updater";
 import type { UpdateState } from "../src/shared/types";
@@ -21,14 +21,12 @@ function fakeAuto() {
 }
 
 function release(version: string, extra: Record<string, unknown> = {}) {
-  const base = `https://github.com/murillobeltrame/nive-atende/releases`;
+  const base = "/downloads/nive-atende";
   return {
-    tag_name: `v${version}`,
-    html_url: `${base}/tag/v${version}`,
-    assets: [
-      { name: `Nive-Atende-${version}-mac-arm64.dmg`, browser_download_url: `${base}/download/v${version}/Nive-Atende-${version}-mac-arm64.dmg` },
-      { name: `Nive-Atende-${version}-win-x64.exe`, browser_download_url: `${base}/download/v${version}/Nive-Atende-${version}-win-x64.exe` },
-    ],
+    available: true,
+    version,
+    windows: `${base}/Nive-Atende-${version}-win-x64.exe`,
+    mac: `${base}/Nive-Atende-${version}-mac-arm64.dmg`,
     ...extra,
   };
 }
@@ -119,29 +117,30 @@ describe("Mac: avisa e abre o download", () => {
     const s = await u.check();
     expect(s.status).toBe("manual");
     expect(s.version).toBe("0.3.9");
-    expect(s.downloadUrl).toMatch(/\.dmg$/);
+    expect(s.downloadUrl).toBe("https://erp.nivesistemas.com.br/downloads/nive-atende/Nive-Atende-0.3.9-mac-arm64.dmg");
     expect(s.canInstall).toBe(false);
     expect(u.install()).toBe(false);
   });
 
-  it("mesma versão, rascunho ou pré-lançamento: nada a fazer", async () => {
-    for (const body of [release("0.3.8"), release("0.3.9", { draft: true }), release("0.3.9", { prerelease: true })]) {
+  it("mesma versão, nada publicado ou sem instalador do Mac: nada a fazer", async () => {
+    for (const body of [release("0.3.8"), { available: false, version: null, windows: null, mac: null }, release("0.3.9", { mac: null })]) {
       const u = new Updater({ currentVersion: "0.3.8", mode: "manual", platform: "darwin", fetchImpl: fetchRelease(body) });
       expect((await u.check()).status).toBe("none");
     }
   });
 
-  it("GitHub fora do ar: erro amigável", async () => {
+  it("servidor fora do ar: erro amigável", async () => {
     const u = new Updater({ currentVersion: "0.3.8", mode: "manual", platform: "darwin", fetchImpl: fetchRelease({}, 503) });
     const s = await u.check();
     expect(s.status).toBe("error");
     expect(s.message).toBeTruthy();
   });
 
-  it("só aceita link de download do repositório do Nive Atende", () => {
-    const evil = { tag_name: "v9.9.9", html_url: "https://exemplo.com/x", assets: [{ name: "a.dmg", browser_download_url: "https://exemplo.com/a.dmg" }] };
-    expect(pickInstaller(evil, "darwin")).toBeNull();
-    expect(pickInstaller(release("0.3.9"), "win32")).toMatch(/win-x64\.exe$/);
+  it("só aceita link da pasta de downloads da Nive", () => {
+    for (const mac of ["https://exemplo.com/a.dmg", "//exemplo.com/a.dmg", "/downloads/nive-atende/../outro.dmg", "/downloads/outro.dmg"]) {
+      expect(pickInstaller(release("9.9.9", { mac }), "darwin")).toBeNull();
+    }
+    expect(pickInstaller(release("0.3.9"), "win32")).toMatch(/^https:\/\/erp\.nivesistemas\.com\.br\/.*win-x64\.exe$/);
   });
 });
 

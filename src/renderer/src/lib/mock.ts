@@ -475,7 +475,7 @@ export function createMockApi(): NiveAtendeApi {
     currentVersion: "0.1.0",
     version: updateParam ? "0.9.9" : null,
     percent: updateParam === "downloading" ? 42 : null,
-    downloadUrl: updateParam === "manual" ? "https://github.com/murillobeltrame/nive-atende/releases/latest" : null,
+    downloadUrl: updateParam === "manual" ? "https://erp.nivesistemas.com.br/downloads/nive-atende/Nive-Atende-9.9.9-mac-arm64.dmg" : null,
     message: null,
     checkedAt: null,
     canInstall: updateParam !== "manual",

@@ -108,9 +108,9 @@
     "artifactName": "Nive-Atende-${version}-${os}-${arch}.${ext}",
     "publish": [
       {
-        "provider": "github",
-        "owner": "murillobeltrame",
-        "repo": "nive-atende"
+        "provider": "generic",
+        "url": "https://erp.nivesistemas.com.br/downloads/nive-atende",
+        "useMultipleRangeRequest": false
       }
     ]
   }

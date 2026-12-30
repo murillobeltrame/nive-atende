@@ -1,4 +1,4 @@
-// Atualização do app pelas Releases do GitHub.
+// Atualização do app pelos instaladores da Nive (S3, entregues pelo ERP em /downloads).
 // Windows: baixa sozinho em segundo plano e oferece "Atualizar agora" (reinicia já na versão nova).
 //          Sem ninguém clicar, instala sozinho quando o computador está parado e sem conversa no momento.
 // Mac: o instalador não é assinado pela Apple, então o sistema não deixa trocar o app sozinho;
@@ -6,7 +6,11 @@
 import { EventEmitter } from "node:events";
 import type { UpdateState } from "../shared/types";
 
-export const RELEASES_REPO = "murillobeltrame/nive-atende";
+const DOWNLOADS_ORIGIN = "https://erp.nivesistemas.com.br";
+/** Pasta com latest.yml, instaladores e blockmap (Windows se atualiza por aqui). */
+export const DOWNLOADS_URL = `${DOWNLOADS_ORIGIN}/downloads/nive-atende`;
+/** Versão publicada e links dos instaladores (Mac). */
+export const INFO_URL = `${DOWNLOADS_URL}.json`;
 
 /** Parte que instala sozinha (electron-updater), isolada para poder testar sem o Electron. */
 export interface AutoBackend {
@@ -53,20 +57,22 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return false;
 }
 
-interface GithubRelease {
-  tag_name?: string;
-  draft?: boolean;
-  prerelease?: boolean;
-  html_url?: string;
-  assets?: Array<{ name?: string; browser_download_url?: string }>;
+interface PublishedVersion {
+  version?: string | null;
+  windows?: string | null;
+  mac?: string | null;
 }
 
-/** Instalador da plataforma dentro de uma Release (só links do próprio GitHub). */
-export function pickInstaller(release: GithubRelease, platform: NodeJS.Platform): string | null {
-  const ext = platform === "darwin" ? ".dmg" : platform === "win32" ? ".exe" : null;
-  const safe = (u: string | undefined) => (u && u.startsWith(`https://github.com/${RELEASES_REPO}/`) ? u : null);
-  const asset = ext ? release.assets?.find((a) => a.name?.toLowerCase().endsWith(ext)) : undefined;
-  return safe(asset?.browser_download_url) ?? safe(release.html_url);
+/** Instalador da plataforma (só links da pasta de downloads da Nive). */
+export function pickInstaller(info: PublishedVersion, platform: NodeJS.Platform): string | null {
+  const path = platform === "darwin" ? info.mac : platform === "win32" ? info.windows : null;
+  if (!path) return null;
+  try {
+    const url = new URL(path, DOWNLOADS_ORIGIN).href;
+    return url.startsWith(`${DOWNLOADS_URL}/`) ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Hora tranquila para reiniciar e instalar sem ninguém pedir. */
@@ -178,18 +184,20 @@ export class Updater extends EventEmitter<{ state: [UpdateState] }> {
   }
 
   private async checkManual(): Promise<void> {
-    const res = await (this.deps.fetchImpl ?? fetch)(`https://api.github.com/repos/${RELEASES_REPO}/releases/latest`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "nive-atende" },
+    const res = await (this.deps.fetchImpl ?? fetch)(INFO_URL, {
+      headers: { Accept: "application/json", "User-Agent": "nive-atende" },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`GitHub respondeu ${res.status}`);
-    const release = (await res.json()) as GithubRelease;
-    const version = String(release.tag_name ?? "").replace(/^v/i, "");
-    if (!version || release.draft || release.prerelease || !isNewerVersion(version, this.deps.currentVersion)) {
+    if (!res.ok) throw new Error(`A Nive respondeu ${res.status}`);
+    const info = (await res.json()) as PublishedVersion;
+    const version = String(info.version ?? "");
+    const downloadUrl = pickInstaller(info, this.deps.platform);
+    // sem o instalador desta plataforma não há o que oferecer
+    if (!version || !downloadUrl || !isNewerVersion(version, this.deps.currentVersion)) {
       this.set({ status: "none", version: null, downloadUrl: null, message: null });
       return;
     }
-    this.set({ status: "manual", version, downloadUrl: pickInstaller(release, this.deps.platform), percent: null, message: null });
+    this.set({ status: "manual", version, downloadUrl, percent: null, message: null });
   }
 
   /** "Atualizar agora": só quando a versão nova já está baixada. */

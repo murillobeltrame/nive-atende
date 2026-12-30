@@ -29,7 +29,7 @@ import { initLog, log, logDir } from "./log";
 import { createSecretBox } from "./secret-box";
 import { autoUpdater } from "electron-updater";
 import { mapTiles, resolveLocation } from "./maps";
-import { Updater, type AutoBackend } from "./updater";
+import { DOWNLOADS_URL, Updater, type AutoBackend } from "./updater";
 
 const isDev = Boolean(process.env.NIVE_ATENDE_DEV_URL);
 
@@ -312,8 +312,8 @@ try {
 const updateMode: "auto" | "manual" | "off" = !app.isPackaged ? "off" : process.platform === "win32" ? "auto" : "manual";
 
 function createAutoBackend(): AutoBackend {
-  // endereço fixo das Releases (não depende do app-update.yml gerado no empacotamento)
-  autoUpdater.setFeedURL({ provider: "github", owner: "murillobeltrame", repo: "nive-atende" });
+  // endereço fixo (não depende do app-update.yml gerado no empacotamento); o S3 não aceita vários trechos por pedido
+  autoUpdater.setFeedURL({ provider: "generic", url: DOWNLOADS_URL, useMultipleRangeRequest: false });
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true; // se o lojista fechar o programa, já abre atualizado
   autoUpdater.logger = {
@@ -988,7 +988,7 @@ void app.whenReady().then(async () => {
   setTimeout(() => void actionAlerts.sync(), 15_000);
   setInterval(() => void actionAlerts.sync(), 20_000);
   setInterval(syncReservations, 2 * 60_000);
-  // versão nova nas Releases do GitHub: confere ao abrir e a cada 4 horas
+  // versão nova publicada pela Nive: confere ao abrir e a cada 4 horas
   setTimeout(() => void updater.check(), 20_000);
   setInterval(() => void updater.check(), 4 * 3_600_000);
   // versão nova já baixada: instala sozinho com o computador parado e sem conversa no momento

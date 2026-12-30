@@ -91,8 +91,9 @@ Para lançar uma versão, há dois caminhos:
 Em qualquer caso, o build roda os testes, confere o banco e o WhatsApp embutido no Electron, gera os dois
 instaladores e publica a Release (leva uns 5 minutos).
 
-Os instaladores ficam na Release e não dentro do git, porque o GitHub recusa arquivos acima de 100 MB
-e cada versão incharia o repositório.
+Depois da Release pronta, **coloque a versão no S3**: `bash scripts/publicar-s3.sh vX.Y.Z`. É do S3, pelo
+ERP (`/downloads/nive-atende/`), que a tela Utilidades e os programas instalados baixam. Sem esse passo as
+lojas não recebem a versão. Até a 0.14.0 o programa se atualizava pelas Releases do GitHub.
 
 **Primeira abertura:** os instaladores não têm certificado pago da Apple nem da Microsoft.
 - **Mac:** se aparecer que o app não pode ser aberto, vá em Ajustes do Sistema > Privacidade e
